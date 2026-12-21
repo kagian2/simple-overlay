@@ -48,6 +48,16 @@ export const BASE_CROSSHAIR: Crosshair = {
   outlineColor: "#000000",
   outlineWidth: 1,
   imageSize: 32,
+  opacity: 1,
+  outer: false,
+  outerLength: 4,
+  outerThickness: 2,
+  outerGap: 14,
+  outerOpacity: 0.5,
+  pixelScale: 2,
+  effect: "none",
+  holdAction: "none",
+  holdColor: "#FF2E2E",
 };
 
 /** Quick starting points shown in the crosshair editor. */
@@ -58,6 +68,11 @@ export const CROSSHAIR_STYLES: { name: string; value: Partial<Crosshair> }[] = [
   { name: "Circle", value: { shape: "circle-dot", size: 10, thickness: 2, dot: true, dotSize: 2 } },
   { name: "T", value: { shape: "t", size: 7, thickness: 2, gap: 3 } },
   { name: "Chevron", value: { shape: "chevron", size: 8, thickness: 2 } },
+  { name: "Circle cross", value: { shape: "circle-cross", size: 6, thickness: 1, gap: 3, dot: false } },
+  { name: "Square", value: { shape: "square", size: 6, thickness: 1, dot: true, dotSize: 2 } },
+  { name: "Diamond", value: { shape: "diamond", size: 7, thickness: 1, dot: true, dotSize: 2 } },
+  { name: "Triangle", value: { shape: "triangle", size: 7, thickness: 1, dot: false } },
+  { name: "Inner and outer", value: { shape: "cross", size: 4, thickness: 2, gap: 3, dot: false, outer: true, outerLength: 3, outerGap: 12 } },
 ];
 
 export interface Preset {
@@ -201,6 +216,7 @@ export const DEFAULT_HOTKEYS = {
   nextLayout: "Ctrl+Shift+L",
   toggleRecording: "Ctrl+Shift+R",
   toggleCrosshair: "Ctrl+Shift+X",
+  nextCrosshair: "Ctrl+Shift+C",
 };
 
 /** Fills fields added in later versions so old configs and imports keep working. */
@@ -215,6 +231,7 @@ export function normalizeConfig(raw: unknown): Config {
     layouts,
     activeLayoutId: layouts.some((l) => l.id === c.activeLayoutId) ? c.activeLayoutId! : layouts[0].id,
     profiles: Array.isArray(c.profiles) ? c.profiles : [],
+    crosshairs: Array.isArray(c.crosshairs) ? c.crosshairs.map((s) => ({ ...s, c: { ...BASE_CROSSHAIR, ...s.c } })) : [],
     version: 1,
   };
 }
@@ -263,5 +280,7 @@ export function defaultConfig(): Config {
     smoothing: 0,
     autoUpdate: true,
     lhmAutoStart: true,
+    crosshairs: [],
+    crosshairHoldKey: "",
   };
 }

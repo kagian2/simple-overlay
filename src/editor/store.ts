@@ -3,7 +3,7 @@ import { api, inTauri, listen, type UpdateInfo } from "../shared/bridge";
 import { defaultConfig, normalizeConfig } from "../shared/presets";
 import type { Config, Layout, Widget } from "../shared/types";
 
-export type Page = "layout" | "sensors" | "profiles" | "hotkeys" | "recording" | "settings";
+export type Page = "layout" | "sensors" | "profiles" | "hotkeys" | "recording" | "benchmark" | "settings";
 
 interface EditorState {
   config: Config;
@@ -74,6 +74,18 @@ export const useEditor = create<EditorState>((set, get) => ({
           const all = c.layouts.flatMap((l) => l.widgets).filter((w) => w.kind === "crosshair");
           const show = all.every((w) => w.hidden);
           all.forEach((w) => (w.hidden = !show));
+        }, { history: false });
+        return;
+      }
+      if (action === "next-crosshair") {
+        const lib = get().config.crosshairs;
+        if (!lib.length) return;
+        get().update((c) => {
+          const all = c.layouts.flatMap((l) => l.widgets).filter((w) => w.kind === "crosshair");
+          const cur = JSON.stringify(all[0]?.crosshair ?? null);
+          const i = lib.findIndex((s) => JSON.stringify(s.c) === cur);
+          const next = lib[(i + 1) % lib.length];
+          all.forEach((w) => { w.crosshair = structuredClone(next.c); w.hidden = false; });
         }, { history: false });
         return;
       }

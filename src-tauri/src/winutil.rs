@@ -102,3 +102,32 @@ pub fn relaunch_as_admin() -> bool {
     let r = unsafe { ShellExecuteW(None, w!("runas"), &exe, None, None, SW_SHOWNORMAL) };
     r.0 as isize > 32
 }
+
+/// True while the key or mouse button is held, wherever focus is.
+pub fn key_down(vk: u32) -> bool {
+    unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+/// "RMB", "Mouse4", "Shift", "F", "F5" and so on to a virtual-key code. Unknown = 0 (off).
+pub fn vk_from_name(name: &str) -> u32 {
+    let n = name.trim();
+    match n.to_ascii_lowercase().as_str() {
+        "" => 0,
+        "lmb" => 0x01,
+        "rmb" => 0x02,
+        "mmb" => 0x04,
+        "mouse4" => 0x05,
+        "mouse5" => 0x06,
+        "shift" => 0x10,
+        "ctrl" => 0x11,
+        "alt" => 0x12,
+        "capslock" => 0x14,
+        "space" => 0x20,
+        "tab" => 0x09,
+        s if s.len() > 1 && s.starts_with('f') && s[1..].parse::<u32>().map(|k| (1..=24).contains(&k)).unwrap_or(false) => {
+            0x6F + s[1..].parse::<u32>().unwrap()
+        }
+        s if s.len() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()) => s.to_ascii_uppercase().as_bytes()[0] as u32,
+        _ => 0,
+    }
+}

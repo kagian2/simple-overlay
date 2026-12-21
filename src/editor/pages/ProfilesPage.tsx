@@ -105,6 +105,11 @@ export function ProfilesPage() {
     { value: "", label: `Default (${active?.name ?? "active layout"})` },
     ...config.layouts.map((l) => ({ value: l.id, label: l.name })),
   ];
+  const crosshairs = [
+    { value: "", label: "Layout's crosshair" },
+    { value: "none", label: "No crosshair" },
+    ...config.crosshairs.map((s) => ({ value: s.id, label: s.name })),
+  ];
 
   const add = (exe = "") => {
     const id = uid();
@@ -160,7 +165,8 @@ export function ProfilesPage() {
               onChange={(exe) => update((c) => void (c.profiles[i].exe = exe), { history: false })}
             />
             <span className="muted">uses</span>
-            <Select value={p.layoutId} options={layouts} width={220} onChange={(v) => update((c) => void (c.profiles[i].layoutId = v))} />
+            <Select value={p.layoutId} options={layouts} width={200} onChange={(v) => update((c) => void (c.profiles[i].layoutId = v))} />
+            <Select value={p.crosshair ?? ""} options={crosshairs} width={170} onChange={(v) => update((c) => void (c.profiles[i].crosshair = v))} />
             <IconButton label="Remove game" onClick={() => update((c) => void c.profiles.splice(i, 1))}><Minus size={15} /></IconButton>
           </div>
         ))}

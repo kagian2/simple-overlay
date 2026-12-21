@@ -206,7 +206,7 @@ function WidgetInspector({ w }: { w: Widget }) {
       </Section>}
 
       <Section title="Position">
-        <Field label="Show on" hint={(w.show ?? "both") === "stream" ? "Only in the OBS source, never on your screen" : (w.show ?? "both") === "screen" ? "Never in the OBS source" : undefined}>
+        <Field stack label="Show on" hint={(w.show ?? "both") === "stream" ? "Only in the OBS source, never on your screen" : (w.show ?? "both") === "screen" ? "Never in the OBS source" : undefined}>
           <Segmented<Surface> value={w.show ?? "both"} onChange={(v) => set((x) => void (x.show = v))}
             options={[{ value: "both", label: "Both" }, { value: "screen", label: "My screen" }, { value: "stream", label: "Stream only" }]} />
         </Field>

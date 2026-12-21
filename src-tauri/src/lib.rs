@@ -1,3 +1,4 @@
+mod bench;
 mod obs;
 mod recorder;
 mod sensors;
@@ -31,6 +32,7 @@ struct Applied {
 struct AppState {
     shared: Arc<Shared>,
     applied: Mutex<Applied>,
+    bench: bench::Bench,
 }
 
 #[derive(Serialize)]
@@ -217,8 +219,12 @@ fn apply_config(app: &AppHandle, state: &AppState, json: &str) -> Vec<String> {
         set_overlay_visible_inner(app, visible);
     }
 
+    let hold = winutil::vk_from_name(v["crosshairHoldKey"].as_str().unwrap_or(""));
+    state.shared.hold_vk.store(hold, Ordering::Relaxed);
+
     let hk = &v["hotkeys"];
     let keys = vec![
+        (hk["nextCrosshair"].as_str().unwrap_or("").to_string(), "next-crosshair"),
         (hk["toggleOverlay"].as_str().unwrap_or("").to_string(), "toggle-overlay"),
         (hk["nextLayout"].as_str().unwrap_or("").to_string(), "next-layout"),
         (hk["toggleRecording"].as_str().unwrap_or("").to_string(), "toggle-recording"),
@@ -254,6 +260,88 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
             shared.started_lhm.store(true, Ordering::Relaxed);
         }
     });
+}
+
+// ---------- crosshair hold key ----------
+
+/// Watches one key or mouse button (for example right mouse to aim) without taking it away
+/// from the game, and tells the overlay when it goes down or up.
+fn spawn_hold_watcher(app: AppHandle, shared: Arc<Shared>) {
+    std::thread::spawn(move || {
+        let mut down = false;
+        loop {
+            let vk = shared.hold_vk.load(Ordering::Relaxed);
+            let now = vk != 0 && winutil::key_down(vk);
+            if now != down {
+                down = now;
+                let _ = app.emit("crosshair-hold", down);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(if vk == 0 { 250 } else { 12 }));
+        }
+    });
+}
+
+// ---------- benchmark ----------
+
+#[tauri::command]
+fn bench_start(state: State<'_, AppState>, cpu_threads: usize, mem_pct: f64) -> Result<(), String> {
+    state.bench.start(cpu_threads, mem_pct)
+}
+
+#[tauri::command]
+fn bench_stop(state: State<'_, AppState>) -> bench::BenchStatus {
+    *state.shared.bench_fps.lock().unwrap() = None;
+    state.bench.stop()
+}
+
+#[tauri::command]
+fn bench_status(state: State<'_, AppState>) -> bench::BenchStatus {
+    state.bench.status()
+}
+
+/// Opens the 3D test window. It runs without vsync or a frame cap so the score reflects
+/// what the card can do, which needs its own WebView2 profile.
+#[tauri::command]
+async fn bench_open_gpu(app: AppHandle, params: serde_json::Value, width: f64, height: f64, fullscreen: bool) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("bench") {
+        let _ = w.destroy();
+    }
+    let init = format!("window.__BENCH = {};", params);
+    let w = WebviewWindowBuilder::new(&app, "bench", WebviewUrl::App("bench.html".into()))
+        .title("simple overlay benchmark")
+        .inner_size(width.max(320.0), height.max(240.0))
+        .fullscreen(fullscreen)
+        .resizable(true)
+        .focused(true)
+        .center()
+        .initialization_script(&init)
+        .data_directory(data_dir(&app).join("bench-webview"))
+        .additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu-vsync --disable-frame-rate-limit",
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+    let a = app.clone();
+    w.on_window_event(move |e| {
+        if let WindowEvent::Destroyed = e {
+            *a.state::<AppState>().shared.bench_fps.lock().unwrap() = None;
+            let _ = a.emit("bench-gpu-closed", ());
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn bench_close_gpu(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("bench") {
+        let _ = w.close();
+    }
+}
+
+/// The test window reports its frame rate so the overlay can show it like a game's.
+#[tauri::command]
+fn bench_fps(state: State<'_, AppState>, fps: f64, frametime: f64) {
+    *state.shared.bench_fps.lock().unwrap() = Some((std::time::Instant::now(), fps, frametime));
 }
 
 // ---------- commands ----------
@@ -518,7 +606,8 @@ pub fn run() {
                 data.join("recordings"),
                 vec![exe_dir, data.join("presentmon")],
             ));
-            app.manage(AppState { shared: shared.clone(), applied: Mutex::new(Applied::default()) });
+            app.manage(AppState { shared: shared.clone(), applied: Mutex::new(Applied::default()), bench: bench::Bench::default() });
+            spawn_hold_watcher(handle.clone(), shared.clone());
 
             // Overlay: a transparent, click-through, always-on-top window over one monitor.
             let overlay = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
@@ -631,6 +720,12 @@ pub fn run() {
             check_update,
             install_update,
             obs_status,
+            bench_start,
+            bench_stop,
+            bench_status,
+            bench_open_gpu,
+            bench_close_gpu,
+            bench_fps,
         ])
         .build(tauri::generate_context!())
         .expect("error while building simple overlay")
@@ -638,6 +733,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = e {
                 let state = app.state::<AppState>();
                 stop_recording_inner(app, &state.shared);
+                state.bench.stop();
                 // Close LHM if we started it (only possible when we run elevated too).
                 if state.shared.started_lhm.load(Ordering::Relaxed) {
                     tools::kill_lhm();

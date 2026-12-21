@@ -3,8 +3,10 @@ import { api, listen } from "../shared/bridge";
 import { startCatalog } from "../shared/catalog";
 import { setSmoothing, startLive, useLive } from "../shared/live";
 import { normalizeConfig } from "../shared/presets";
+import { startCrosshairHold } from "../shared/render/Crosshair";
 import { OverlayView } from "../shared/render/OverlayView";
-import type { Config, Layout } from "../shared/types";
+import { BASE_CROSSHAIR, presetWidgets } from "../shared/presets";
+import type { Config, Layout, Widget } from "../shared/types";
 
 function useScreen() {
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -21,12 +23,27 @@ export function resolveLayout(config: Config, fgExe: string): Layout | null {
   const fg = fgExe.toLowerCase();
   const profile = fg ? config.profiles.find((p) => p.exe && p.exe.toLowerCase() === fg) : undefined;
   if (config.focusOnly && !profile) return null;
-  return (
+  const layout =
     config.layouts.find((l) => l.id === profile?.layoutId) ??
     config.layouts.find((l) => l.id === config.activeLayoutId) ??
     config.layouts[0] ??
-    null
-  );
+    null;
+  if (!layout || !profile?.crosshair) return layout;
+
+  // Per-game crosshair: none, or a saved one in place of (or added to) the layout's own.
+  if (profile.crosshair === "none") return { ...layout, widgets: layout.widgets.filter((w) => w.kind !== "crosshair") };
+  const saved = config.crosshairs.find((s) => s.id === profile.crosshair);
+  if (!saved) return layout;
+  const has = layout.widgets.some((w) => w.kind === "crosshair");
+  const widgets: Widget[] = has
+    ? layout.widgets.map((w) => (w.kind === "crosshair" ? { ...w, crosshair: saved.c, hidden: false } : w))
+    : [...layout.widgets, gameCrosshair(saved.c)];
+  return { ...layout, widgets };
+}
+
+function gameCrosshair(c: Widget["crosshair"]): Widget {
+  const base = { ...BASE_CROSSHAIR, ...c };
+  return { ...presetWidgets("crosshair")[0], id: "game-crosshair", crosshair: base };
 }
 
 /** Renders the live overlay for the player's screen or for the OBS browser source. */
@@ -38,6 +55,7 @@ export function Surface({ surface }: { surface: "screen" | "stream" }) {
   useEffect(() => {
     startLive();
     startCatalog();
+    if (surface === "screen") startCrosshairHold();
     const apply = (json: string | null) => {
       const c = normalizeConfig(json ? JSON.parse(json) : null);
       setSmoothing(c.smoothing);

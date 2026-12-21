@@ -43,5 +43,13 @@ impl Nvidia {
         if let Ok(f) = d.fan_speed(0) {
             out.push(("gpu_fan".into(), f as f64));
         }
+        // Why the card is holding its clocks back, for the benchmark's stability report.
+        if let Ok(r) = d.current_throttle_reasons() {
+            use nvml_wrapper::bitmasks::device::ThrottleReasons as T;
+            let thermal = r.intersects(T::HW_THERMAL_SLOWDOWN | T::SW_THERMAL_SLOWDOWN | T::HW_SLOWDOWN);
+            let power = r.intersects(T::SW_POWER_CAP | T::HW_POWER_BRAKE_SLOWDOWN);
+            out.push(("gpu_throttle_thermal".into(), if thermal { 1.0 } else { 0.0 }));
+            out.push(("gpu_throttle_power".into(), if power { 1.0 } else { 0.0 }));
+        }
     }
 }

@@ -13,7 +13,7 @@ use crate::winutil;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -70,6 +70,10 @@ pub struct Shared {
     pub snapshot_json: Mutex<String>,
     /// True when we launched LibreHardwareMonitor and should close it on exit.
     pub started_lhm: AtomicBool,
+    /// Frame rate reported by the benchmark window: (when, fps, frametime ms).
+    pub bench_fps: Mutex<Option<(Instant, f64, f64)>>,
+    /// Virtual-key code of the crosshair hold key, 0 = off.
+    pub hold_vk: AtomicU32,
     pub rec_dir: PathBuf,
     pub pm_dirs: Vec<PathBuf>,
 }
@@ -85,6 +89,8 @@ impl Shared {
             config_json: Mutex::new(String::new()),
             snapshot_json: Mutex::new(String::new()),
             started_lhm: AtomicBool::new(false),
+            bench_fps: Mutex::new(None),
+            hold_vk: AtomicU32::new(0),
             rec_dir,
             pm_dirs,
         }
@@ -142,6 +148,15 @@ fn run(app: AppHandle, shared: Arc<Shared>) {
         }
         let (fg_pid, fg_exe) = winutil::foreground().unwrap_or((0, String::new()));
         let ft = fps.sample(fg_pid, own, &mut raw);
+
+        // While the benchmark window is up, its frame rate is the one that matters.
+        if let Some((at, f, ftm)) = *shared.bench_fps.lock().unwrap() {
+            if at.elapsed() < Duration::from_millis(1500) {
+                raw.retain(|(k, _)| !matches!(k.as_str(), "fps" | "frametime" | "fps_low1" | "fps_low01"));
+                raw.insert(0, ("fps".into(), f));
+                raw.insert(0, ("frametime".into(), ftm));
+            }
+        }
 
         let mut v: BTreeMap<String, f64> = BTreeMap::new();
         for (k, x) in raw {

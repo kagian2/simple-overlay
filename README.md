@@ -9,7 +9,8 @@ Download the installer from [Releases](https://github.com/kagian2/simple-overlay
 ## Features
 
 - **Widget styles:** pill, compact bar, Afterburner-style classic rows, ring gauges, live graphs, minimal outlined numbers, crosshair and custom text. Mix any number of them in one layout.
-- **Crosshair:** cross, T, X, dot, circle, chevron or your own image, drawn in real screen pixels so thin lines stay sharp at any display scaling. Toggle it with a hotkey.
+- **Crosshair:** cross, T, X, dot, circle, square, diamond, triangle, chevron, outer lines, your own image, or draw one pixel by pixel. Drawn in real screen pixels so thin lines stay sharp at any display scaling. Import and export CS2 and Valorant crosshair codes, save crosshairs and cycle them with a hotkey, give each game its own, and make it hide, shrink or change color while you hold a key such as right mouse.
+- **Benchmark:** a 3D GPU stress test with four load levels, a CPU stress test that checks its own math for errors, both at once, and system and video memory tests. Scored one-minute runs or long stress runs, followed by a pass or fail report with peak temperatures, throttling and clock drops.
 - **Text widget:** your own text with live values, like `Playing at {fps} FPS`.
 - **Presets** for each style. Every preset can be fully edited: sensors, colors, fonts, size, background, radius, spacing, outline, anchor and opacity.
 - **Sensors:** FPS, frametime, 1% and 0.1% lows; GPU load, temperature, clocks, VRAM, power and fan; CPU load, clock and per-core load; RAM; disk and network throughput; battery and clock. With LibreHardwareMonitor running, you also get every sensor it reads: CPU temperature, fans, voltages and more.

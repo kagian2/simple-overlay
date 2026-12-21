@@ -9,6 +9,7 @@ const ACTIONS: { key: keyof Hotkeys; name: string; hint: string }[] = [
   { key: "nextLayout", name: "Switch to the next layout", hint: "Cycles through your layouts in order." },
   { key: "toggleRecording", name: "Start or stop recording", hint: "Saves every sensor to a file and sums up the session." },
   { key: "toggleCrosshair", name: "Show or hide the crosshair", hint: "Toggles every crosshair widget, for games that already have one." },
+  { key: "nextCrosshair", name: "Next saved crosshair", hint: "Cycles through your saved crosshairs." },
 ];
 
 const MODS = ["Control", "Shift", "Alt", "Meta"];

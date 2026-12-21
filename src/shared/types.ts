@@ -6,7 +6,19 @@ export type WidgetKind = "pill" | "strip" | "classic" | "gauges" | "graph" | "mi
 /** Where a widget appears: the player's screen, the OBS browser source, or both. */
 export type Surface = "both" | "screen" | "stream";
 
-export type CrosshairShape = "cross" | "t" | "x" | "dot" | "circle" | "circle-dot" | "chevron" | "image";
+export type CrosshairShape =
+  | "cross" | "t" | "x" | "dot" | "circle" | "circle-dot" | "circle-cross" | "chevron"
+  | "square" | "diamond" | "triangle" | "pixel" | "image";
+
+/** Drawn crosshair: `data` has size*size characters, "." empty or a digit indexing `palette`. */
+export interface PixelArt {
+  size: number;
+  palette: string[];
+  data: string;
+}
+
+export type CrosshairEffect = "none" | "pulse" | "cycle";
+export type HoldAction = "none" | "hide" | "color" | "shrink";
 
 export interface Crosshair {
   shape: CrosshairShape;
@@ -22,6 +34,27 @@ export interface Crosshair {
   outlineWidth: number;
   image?: string;
   imageSize: number;
+  /** 0..1, for the whole crosshair. */
+  opacity: number;
+  /** Second set of lines further out (Valorant's outer lines). */
+  outer: boolean;
+  outerLength: number;
+  outerThickness: number;
+  outerGap: number;
+  outerOpacity: number;
+  pixel?: PixelArt;
+  /** Screen pixels per drawn pixel. */
+  pixelScale: number;
+  effect: CrosshairEffect;
+  /** What happens while the hold key (Config.crosshairHoldKey) is down. */
+  holdAction: HoldAction;
+  holdColor: string;
+}
+
+export interface SavedCrosshair {
+  id: string;
+  name: string;
+  c: Crosshair;
 }
 
 export interface Item {
@@ -94,6 +127,8 @@ export interface Profile {
   exe: string;
   /** Empty = the default (active) layout. */
   layoutId: string;
+  /** "" = the layout's own crosshair, "none" = hide crosshairs, otherwise a saved crosshair id. */
+  crosshair?: string;
 }
 
 export interface Hotkeys {
@@ -101,6 +136,7 @@ export interface Hotkeys {
   nextLayout: string;
   toggleRecording: string;
   toggleCrosshair: string;
+  nextCrosshair: string;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -129,6 +165,9 @@ export interface Config {
   smoothing: number;
   autoUpdate: boolean;
   lhmAutoStart: boolean;
+  crosshairs: SavedCrosshair[];
+  /** Key or mouse button watched for the crosshair hold action ("RMB", "Shift", ...). "" = off. */
+  crosshairHoldKey: string;
 }
 
 export interface SensorDef {

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Button } from "./ui";
-import { Activity, CircleDot, Gamepad2, Keyboard, LayoutDashboard, Settings } from "lucide-react";
+import { Activity, CircleDot, Gamepad2, Gauge, Keyboard, LayoutDashboard, Settings } from "lucide-react";
 import { startCatalog } from "../shared/catalog";
 import { setDemo as setLiveDemo, startLive } from "../shared/live";
 import { api, inTauri } from "../shared/bridge";
 import { LayoutPage } from "./layout/LayoutPage";
+import { BenchmarkPage } from "./pages/BenchmarkPage";
 import { HotkeysPage } from "./pages/HotkeysPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { RecordingPage } from "./pages/RecordingPage";
@@ -18,6 +19,7 @@ const NAV: { page: Page; name: string; icon: typeof Activity }[] = [
   { page: "profiles", name: "Game profiles", icon: Gamepad2 },
   { page: "hotkeys", name: "Hotkeys", icon: Keyboard },
   { page: "recording", name: "Recording", icon: CircleDot },
+  { page: "benchmark", name: "Benchmark", icon: Gauge },
   { page: "settings", name: "Settings", icon: Settings },
 ];
 
@@ -89,6 +91,7 @@ export function App() {
         {page === "profiles" && <ProfilesPage />}
         {page === "hotkeys" && <HotkeysPage />}
         {page === "recording" && <RecordingPage />}
+        {page === "benchmark" && <BenchmarkPage />}
         {page === "settings" && <SettingsPage />}
       </main>
       {toast && <div className="toast" role="status">{toast}</div>}

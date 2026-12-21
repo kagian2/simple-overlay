@@ -69,7 +69,26 @@ export const api = {
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: (url: string) => invoke<void>("install_update", { url }),
   obsStatus: () => invoke<{ running: boolean; url: string | null; error: string | null }>("obs_status"),
+  benchStart: (cpuThreads: number, memPct: number) => invoke<void>("bench_start", { cpuThreads, memPct }),
+  benchStop: () => invoke<BenchStatus>("bench_stop"),
+  benchStatus: () => invoke<BenchStatus>("bench_status"),
+  benchOpenGpu: (params: unknown, width: number, height: number, fullscreen: boolean) =>
+    invoke<void>("bench_open_gpu", { params, width, height, fullscreen }),
+  benchCloseGpu: () => invoke<void>("bench_close_gpu"),
 };
+
+export interface BenchStatus {
+  running: boolean;
+  elapsed: number;
+  cpu_threads: number;
+  cpu_blocks: number;
+  cpu_errors: number;
+  mem_gb: number;
+  mem_allocated_gb: number;
+  mem_passes: number;
+  mem_errors: number;
+  mem_verified_gb: number;
+}
 
 export interface ProcInfo {
   exe: string;

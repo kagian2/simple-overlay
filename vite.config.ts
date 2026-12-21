@@ -13,6 +13,7 @@ export default defineConfig({
         main: resolve(__dirname, "index.html"),
         overlay: resolve(__dirname, "overlay.html"),
         obs: resolve(__dirname, "obs.html"),
+        bench: resolve(__dirname, "bench.html"),
       },
     },
   },
