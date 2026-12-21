@@ -1,0 +1,478 @@
+mod recorder;
+mod sensors;
+mod winutil;
+
+use sensors::{Catalog, Shared, Status};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
+
+/// What the last applied config changed, so saving only re-registers what differs.
+#[derive(Default)]
+struct Applied {
+    monitor: Option<i64>,
+    hotkeys: Option<String>,
+}
+
+struct AppState {
+    shared: Arc<Shared>,
+    applied: Mutex<Applied>,
+}
+
+#[derive(Serialize)]
+struct MonitorInfo {
+    index: usize,
+    name: String,
+    width: f64,
+    height: f64,
+    scale: f64,
+    primary: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct RecordingEvent {
+    active: bool,
+    summary: Option<recorder::Summary>,
+}
+
+fn config_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("config.json"))
+}
+
+// ---------- overlay window ----------
+
+fn place_overlay(app: &AppHandle, index: i64) {
+    let Some(w) = app.get_webview_window("overlay") else { return };
+    let mons = app.available_monitors().unwrap_or_default();
+    let mon = usize::try_from(index)
+        .ok()
+        .and_then(|i| mons.get(i).cloned())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    if let Some(m) = mon {
+        let p = m.position();
+        let s = m.size();
+        let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
+        let _ = w.set_size(PhysicalSize::new(s.width, s.height));
+    }
+}
+
+fn set_overlay_visible_inner(app: &AppHandle, visible: bool) {
+    if let Some(w) = app.get_webview_window("overlay") {
+        if visible {
+            let _ = w.show();
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_ignore_cursor_events(true);
+        } else {
+            let _ = w.hide();
+        }
+    }
+}
+
+fn overlay_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("overlay").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+fn toggle_overlay(app: &AppHandle) {
+    let v = !overlay_visible(app);
+    set_overlay_visible_inner(app, v);
+    let _ = app.emit("overlay-visible", v);
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+// ---------- recording ----------
+
+fn start_recording_inner(app: &AppHandle, shared: &Shared) -> Result<(), String> {
+    let mut rec = shared.recording.lock().unwrap();
+    if rec.is_some() {
+        return Ok(());
+    }
+    *rec = Some(recorder::Session::start(shared.rec_dir.clone()).map_err(|e| e.to_string())?);
+    let _ = app.emit("recording", RecordingEvent { active: true, summary: None });
+    Ok(())
+}
+
+fn stop_recording_inner(app: &AppHandle, shared: &Shared) -> Option<recorder::Summary> {
+    let session = shared.recording.lock().unwrap().take()?;
+    let summary = session.finish();
+    let _ = app.emit("recording", RecordingEvent { active: false, summary: Some(summary.clone()) });
+    Some(summary)
+}
+
+fn toggle_recording(app: &AppHandle) {
+    let shared = app.state::<AppState>().shared.clone();
+    if shared.is_recording() {
+        stop_recording_inner(app, &shared);
+    } else {
+        let _ = start_recording_inner(app, &shared);
+    }
+}
+
+// ---------- hotkeys ----------
+
+fn register_hotkeys(app: &AppHandle, keys: &[(String, &'static str)]) -> Vec<String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut errors = Vec::new();
+    for (combo, action) in keys {
+        if combo.trim().is_empty() {
+            continue;
+        }
+        let action = *action;
+        let res = gs.on_shortcut(combo.as_str(), move |app, _sc, ev| {
+            if ev.state == ShortcutState::Pressed {
+                match action {
+                    "toggle-overlay" => toggle_overlay(app),
+                    "toggle-recording" => toggle_recording(app),
+                    other => {
+                        let _ = app.emit("hotkey", other);
+                    }
+                }
+            }
+        });
+        if let Err(e) = res {
+            errors.push(format!("{combo}: {e}"));
+        }
+    }
+    errors
+}
+
+/// Applies the parts of the editor's config that the backend owns.
+fn apply_config(app: &AppHandle, state: &AppState, json: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return vec!["Config is not valid JSON".into()];
+    };
+    {
+        let mut s = state.shared.settings.lock().unwrap();
+        s.sample_ms = v["sampleMs"].as_u64().unwrap_or(500);
+        s.presentmon_path = v["presentmonPath"].as_str().unwrap_or("").to_string();
+    }
+    state
+        .shared
+        .close_to_tray
+        .store(v["closeToTray"].as_bool().unwrap_or(true), Ordering::Relaxed);
+
+    let mut applied = state.applied.lock().unwrap();
+    let monitor = v["monitor"].as_i64().unwrap_or(-1);
+    if applied.monitor != Some(monitor) {
+        applied.monitor = Some(monitor);
+        place_overlay(app, monitor);
+    }
+    let visible = v["overlayVisible"].as_bool().unwrap_or(true);
+    if visible != overlay_visible(app) {
+        set_overlay_visible_inner(app, visible);
+    }
+
+    let hk = &v["hotkeys"];
+    let keys = vec![
+        (hk["toggleOverlay"].as_str().unwrap_or("").to_string(), "toggle-overlay"),
+        (hk["nextLayout"].as_str().unwrap_or("").to_string(), "next-layout"),
+        (hk["toggleRecording"].as_str().unwrap_or("").to_string(), "toggle-recording"),
+    ];
+    let sig = format!("{keys:?}");
+    if applied.hotkeys.as_deref() != Some(sig.as_str()) {
+        applied.hotkeys = Some(sig);
+        return register_hotkeys(app, &keys);
+    }
+    Vec::new()
+}
+
+// ---------- commands ----------
+
+#[tauri::command]
+fn load_config(app: AppHandle) -> Option<String> {
+    std::fs::read_to_string(config_path(&app)?).ok()
+}
+
+/// Saves the config, applies backend settings, and forwards it to the overlay window.
+/// Returns hotkey registration errors, if any.
+#[tauri::command]
+fn save_config(app: AppHandle, state: State<AppState>, json: String) -> Result<Vec<String>, String> {
+    let path = config_path(&app).ok_or("No config folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, &json).map_err(|e| e.to_string())?;
+    let errors = apply_config(&app, &state, &json);
+    let _ = app.emit_to("overlay", "config", &json);
+    Ok(errors)
+}
+
+#[tauri::command]
+fn get_catalog(state: State<AppState>) -> Catalog {
+    state.shared.catalog.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_status(state: State<AppState>) -> Status {
+    state.shared.status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn list_monitors(app: AppHandle) -> Vec<MonitorInfo> {
+    let primary = app.primary_monitor().ok().flatten().map(|m| *m.position());
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MonitorInfo {
+            index: i,
+            name: m.name().cloned().unwrap_or_else(|| format!("Display {}", i + 1)),
+            width: m.size().width as f64 / m.scale_factor(),
+            height: m.size().height as f64 / m.scale_factor(),
+            scale: m.scale_factor(),
+            primary: primary == Some(*m.position()),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn set_overlay_visible(app: AppHandle, visible: bool) {
+    set_overlay_visible_inner(&app, visible);
+}
+
+#[tauri::command]
+fn start_recording(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    start_recording_inner(&app, &state.shared)
+}
+
+#[tauri::command]
+fn stop_recording(app: AppHandle, state: State<AppState>) -> Option<recorder::Summary> {
+    stop_recording_inner(&app, &state.shared)
+}
+
+#[tauri::command]
+fn list_recordings(state: State<AppState>) -> Vec<recorder::Summary> {
+    recorder::list(&state.shared.rec_dir)
+}
+
+#[tauri::command]
+fn recordings_dir(state: State<AppState>) -> String {
+    let _ = std::fs::create_dir_all(&state.shared.rec_dir);
+    state.shared.rec_dir.to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+fn delete_recording(csv: String) -> Result<(), String> {
+    let p = PathBuf::from(&csv);
+    let _ = std::fs::remove_file(p.with_extension("json"));
+    std::fs::remove_file(&p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_text(path: String) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_text(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(path, contents).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn relaunch_admin(app: AppHandle) -> bool {
+    let ok = winutil::relaunch_as_admin();
+    if ok {
+        app.exit(0);
+    }
+    ok
+}
+
+/// Downloads the PresentMon console app from its official GitHub releases.
+#[tauri::command]
+async fn download_presentmon(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("presentmon");
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("simple-overlay")
+            .build()
+            .map_err(|e| e.to_string())?;
+        let releases: serde_json::Value = client
+            .get("https://api.github.com/repos/GameTechDev/PresentMon/releases?per_page=30")
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("Can't reach GitHub: {e}"))?
+            .json()
+            .map_err(|e| e.to_string())?;
+        let url = releases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| !r["prerelease"].as_bool().unwrap_or(false))
+            .flat_map(|r| r["assets"].as_array().cloned().unwrap_or_default())
+            .find_map(|a| {
+                let name = a["name"].as_str()?.to_string();
+                let lower = name.to_lowercase();
+                (lower.starts_with("presentmon-") && lower.ends_with("-x64.exe"))
+                    .then(|| a["browser_download_url"].as_str().map(String::from))
+                    .flatten()
+            })
+            .ok_or("No PresentMon console download found in the latest releases")?;
+        let bytes = client
+            .get(&url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.bytes())
+            .map_err(|e| format!("Download failed: {e}"))?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let out = dir.join("PresentMon.exe");
+        std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+        Ok(out.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- app ----------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let minimized = std::env::args().any(|a| a == "--minimized");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let data = app.path().app_data_dir()?;
+            let exe_dir = std::env::current_exe()?.parent().map(PathBuf::from).unwrap_or_default();
+            let shared = Arc::new(Shared::new(
+                data.join("recordings"),
+                vec![exe_dir, data.join("presentmon")],
+            ));
+            app.manage(AppState { shared: shared.clone(), applied: Mutex::new(Applied::default()) });
+
+            // Overlay: a transparent, click-through, always-on-top window over one monitor.
+            let overlay = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+                .title("simple overlay")
+                .transparent(true)
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .shadow(false)
+                .focused(false)
+                .visible(false)
+                .build()?;
+            let _ = overlay.set_ignore_cursor_events(true);
+
+            let state = app.state::<AppState>();
+            match load_config(handle.clone()) {
+                Some(json) => {
+                    apply_config(&handle, &state, &json);
+                }
+                None => {
+                    place_overlay(&handle, -1);
+                    set_overlay_visible_inner(&handle, true);
+                }
+            }
+
+            // Some games grab topmost when they take focus; keep re-asserting it.
+            let h2 = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if let Some(w) = h2.get_webview_window("overlay") {
+                    if w.is_visible().unwrap_or(false) {
+                        let _ = w.set_always_on_top(true);
+                    }
+                }
+            });
+
+            // Tray.
+            let open = MenuItem::with_id(app, "open", "Open simple overlay", true, None::<&str>)?;
+            let toggle = MenuItem::with_id(app, "toggle", "Show or hide overlay", true, None::<&str>)?;
+            let rec = MenuItem::with_id(app, "record", "Start or stop recording", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&open, &toggle, &rec, &sep, &quit])?;
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().cloned().expect("icon"))
+                .tooltip("simple overlay")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => show_main(app),
+                    "toggle" => toggle_overlay(app),
+                    "record" => toggle_recording(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = e
+                    {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            if let Some(main) = app.get_webview_window("main") {
+                if !minimized {
+                    let _ = main.show();
+                }
+                let s2 = shared.clone();
+                let main2 = main.clone();
+                main.on_window_event(move |e| {
+                    if let WindowEvent::CloseRequested { api, .. } = e {
+                        if s2.close_to_tray.load(Ordering::Relaxed) {
+                            api.prevent_close();
+                            let _ = main2.hide();
+                        } else {
+                            main2.app_handle().exit(0);
+                        }
+                    }
+                });
+            }
+
+            sensors::spawn(handle, shared);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_config,
+            save_config,
+            get_catalog,
+            get_status,
+            list_monitors,
+            set_overlay_visible,
+            start_recording,
+            stop_recording,
+            list_recordings,
+            recordings_dir,
+            delete_recording,
+            read_text,
+            write_text,
+            relaunch_admin,
+            download_presentmon,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building simple overlay")
+        .run(|app, e| {
+            if let tauri::RunEvent::Exit = e {
+                let state = app.state::<AppState>();
+                stop_recording_inner(app, &state.shared);
+            }
+        });
+}

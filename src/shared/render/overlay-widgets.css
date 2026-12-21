@@ -1,0 +1,74 @@
+.so-root {
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+}
+.so-pos {
+  position: absolute;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.so-widget {
+  display: inline-block;
+  font-feature-settings: "tnum" 1;
+}
+.so-outline,
+.so-outline svg {
+  -webkit-text-stroke: 0.2em rgba(0, 0, 0, 0.82);
+  paint-order: stroke fill;
+}
+.so-outline svg path {
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
+}
+
+.so-val { display: inline-flex; align-items: baseline; }
+.so-unit { font-size: 0.72em; font-weight: 500; }
+.so-label { font-size: 0.78em; font-weight: 500; }
+.so-pair { display: inline-flex; align-items: baseline; gap: 0.4em; }
+.so-pair > svg { align-self: center; }
+.so-empty { font-size: 0.8em; opacity: 0.7; font-weight: 500; }
+
+.so-inline { display: flex; align-items: center; }
+.so-inline[style*="column"] { align-items: flex-start; }
+.so-sep-dot { width: 0.24em; height: 0.24em; border-radius: 50%; opacity: 0.55; flex: none; }
+.so-sep-bar { width: 1px; height: 0.95em; opacity: 0.35; flex: none; }
+
+.so-classic { display: grid; }
+.so-classic-row { display: flex; align-items: baseline; }
+.so-classic-group { min-width: 3.3em; }
+
+.so-gauges { display: flex; }
+.so-gauge { display: flex; flex-direction: column; align-items: center; gap: 0.2em; }
+.so-gauge-ring { position: relative; }
+.so-gauge-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1em;
+}
+.so-gauge-value small { font-size: 0.62em; margin-left: 1px; font-weight: 500; }
+
+.so-graphs { display: flex; }
+.so-graph { display: flex; flex-direction: column; gap: 0.35em; }
+.so-graph-head { display: flex; justify-content: space-between; align-items: baseline; }
+
+.so-minimal { display: flex; }
+.so-minimal[style*="column"] { align-items: flex-end; }
+.so-minimal .so-label { order: 2; }
+
+/* Editor-only affordances */
+.so-editable { pointer-events: auto; cursor: grab; }
+.so-editable:active { cursor: grabbing; }
+.so-editable::after {
+  content: "";
+  position: absolute;
+  inset: calc(-4px * var(--inv, 1));
+  border: calc(1.5px * var(--inv, 1)) dashed transparent;
+  border-radius: 6px;
+  pointer-events: none;
+}
+.so-editable:hover::after { border-color: rgba(255, 255, 255, 0.45); }
+.so-selected::after { border-style: solid; border-color: #3cc2ae !important; }
