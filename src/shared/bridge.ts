@@ -62,7 +62,7 @@ export const api = {
   writeText: (path: string, contents: string) => invoke<void>("write_text", { path, contents }),
   relaunchAdmin: () => invoke<boolean>("relaunch_admin"),
   downloadPresentmon: () => invoke<string>("download_presentmon"),
-  lhmStatus: () => invoke<{ installed: boolean; running: boolean }>("lhm_status"),
+  lhmStatus: () => invoke<{ installed: boolean; running: boolean; serving: boolean }>("lhm_status"),
   installLhm: () => invoke<void>("install_lhm"),
   startLhm: () => invoke<void>("start_lhm"),
   processes: () => invoke<ProcInfo[]>("list_processes"),
@@ -196,7 +196,7 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
         { exe: "steam.exe", title: "", windowed: false },
       ];
     case "lhm_status":
-      return { installed: false, running: false };
+      return { installed: false, running: false, serving: false };
     case "obs_status":
       return { running: false, url: null, error: null };
     case "recordings_dir":

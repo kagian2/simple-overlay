@@ -91,28 +91,82 @@ pub fn install_lhm(data: &Path) -> Result<PathBuf, String> {
     zip.extract(&dir).map_err(|e| format!("Couldn't unpack: {e}"))?;
     let exe = lhm_exe(data).ok_or("LibreHardwareMonitor.exe wasn't in the download")?;
 
-    // Start minimized, live in the tray, close to tray. Only written once so user changes stick.
+    // Start minimized, live in the tray, close to tray. Only on first install so user changes stick.
     let cfg = exe.with_file_name("LibreHardwareMonitor.config");
     if !cfg.exists() {
-        let _ = std::fs::write(
-            &cfg,
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <appSettings>
-    <add key="startMinMenuItem" value="true" />
-    <add key="minTrayMenuItem" value="true" />
-    <add key="minCloseMenuItem" value="true" />
-  </appSettings>
-</configuration>
-"#,
-        );
+        for k in ["startMinMenuItem", "minTrayMenuItem", "minCloseMenuItem"] {
+            set_lhm_setting(&cfg, k, "true");
+        }
     }
     Ok(exe)
 }
 
-/// Starts LHM minimized. It asks for admin itself (its manifest requires it), so this
-/// shows a UAC prompt unless simple overlay is already elevated.
+/// Sets `<add key=".." value=".." />` in LHM's appSettings file, creating it if needed.
+fn set_lhm_setting(cfg: &Path, key: &str, value: &str) {
+    let mut xml = std::fs::read_to_string(cfg).unwrap_or_default();
+    if !xml.contains("</appSettings>") {
+        xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <appSettings>\n  </appSettings>\n</configuration>\n".into();
+    }
+    let needle = format!("key=\"{key}\"");
+    if let Some(at) = xml.find(&needle) {
+        let rest = &xml[at..];
+        if let Some(v) = rest.find("value=\"") {
+            let start = at + v + 7;
+            if let Some(len) = xml[start..].find('"') {
+                xml.replace_range(start..start + len, value);
+            }
+        }
+    } else {
+        let at = xml.find("  </appSettings>").or_else(|| xml.find("</appSettings>")).unwrap_or(0);
+        xml.insert_str(at, &format!("    <add key=\"{key}\" value=\"{value}\" />\n"));
+    }
+    let _ = std::fs::write(cfg, xml);
+}
+
+/// LHM 0.9.6+ only shares readings through its local web server; turn it on, bound to this PC.
+/// LHM rewrites the file when it exits, so this only sticks while LHM is closed.
+fn enable_lhm_web(exe: &Path) {
+    let cfg = exe.with_file_name("LibreHardwareMonitor.config");
+    set_lhm_setting(&cfg, "runWebServerMenuItem", "true");
+    set_lhm_setting(&cfg, "listenerIp", "127.0.0.1");
+    set_lhm_setting(&cfg, "listenerPort", &crate::sensors::LHM_PORT.to_string());
+    set_lhm_setting(&cfg, "authenticationEnabled", "false");
+}
+
+/// True when LHM's web server answers.
+pub fn lhm_serving() -> bool {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .no_proxy()
+        .build()
+        .ok()
+        .and_then(|c| c.get(format!("http://127.0.0.1:{}/data.json", crate::sensors::LHM_PORT)).send().ok())
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
+/// Closes a running LHM (only possible when simple overlay runs as admin, since LHM does),
+/// turns its web server on and starts it again.
+pub fn restart_lhm(exe: &Path) -> Result<(), String> {
+    if lhm_running() {
+        kill_lhm();
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if !lhm_running() {
+                break;
+            }
+        }
+        if lhm_running() {
+            return Err("Quit LibreHardwareMonitor from its tray icon, then press Start it here. Or run simple overlay as administrator and it can do this itself.".into());
+        }
+    }
+    start_lhm(exe)
+}
+
+/// Starts LHM minimized with its web server on. It asks for admin itself (its manifest
+/// requires it), so this shows a UAC prompt unless simple overlay is already elevated.
 pub fn start_lhm(exe: &Path) -> Result<(), String> {
+    enable_lhm_web(exe);
     let file = HSTRING::from(exe.as_os_str());
     let dir = HSTRING::from(exe.parent().unwrap_or(Path::new(".")).as_os_str());
     let r = unsafe { ShellExecuteW(None, w!("open"), &file, None, &dir, SW_SHOWMINNOACTIVE) };

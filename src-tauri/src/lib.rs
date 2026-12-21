@@ -243,6 +243,11 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
     std::thread::spawn(move || {
         let Some(exe) = tools::lhm_exe(&data) else { return };
         if tools::lhm_running() {
+            // An LHM started before this version has its web server off; restart it if we can.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            if !tools::lhm_serving() && tools::restart_lhm(&exe).is_ok() {
+                shared.started_lhm.store(true, Ordering::Relaxed);
+            }
             return;
         }
         if tools::start_lhm(&exe).is_ok() {
@@ -257,6 +262,7 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
 struct LhmStatus {
     installed: bool,
     running: bool,
+    serving: bool,
 }
 
 #[tauri::command]
@@ -265,9 +271,10 @@ async fn lhm_status(app: AppHandle) -> LhmStatus {
     tauri::async_runtime::spawn_blocking(move || LhmStatus {
         installed: tools::lhm_exe(&data).is_some(),
         running: tools::lhm_running(),
+        serving: tools::lhm_serving(),
     })
     .await
-    .unwrap_or(LhmStatus { installed: false, running: false })
+    .unwrap_or(LhmStatus { installed: false, running: false, serving: false })
 }
 
 /// Downloads, installs and starts LibreHardwareMonitor.
@@ -289,9 +296,15 @@ async fn install_lhm(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
 async fn start_lhm(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let data = data_dir(&app);
     let exe = tools::lhm_exe(&data).ok_or("LibreHardwareMonitor isn't installed yet")?;
-    tools::start_lhm(&exe)?;
-    state.shared.started_lhm.store(true, Ordering::Relaxed);
-    Ok(())
+    let shared = state.shared.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        // Also used to restart an LHM whose web server is off.
+        tools::restart_lhm(&exe)?;
+        shared.started_lhm.store(true, Ordering::Relaxed);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

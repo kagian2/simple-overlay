@@ -3,6 +3,7 @@
 
 mod fps;
 mod lhm;
+pub use lhm::LHM_PORT;
 mod nvidia;
 mod pdh;
 mod system;

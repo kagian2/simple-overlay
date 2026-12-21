@@ -1,120 +1,94 @@
-//! LibreHardwareMonitor bridge. LHM publishes every sensor it reads to WMI while it runs;
-//! that is the only driver-backed way to get CPU temperature, fans and voltages without
-//! shipping our own kernel driver. If LHM isn't running, this provider stays quiet.
+//! LibreHardwareMonitor bridge. LHM is the only driver-backed way to get CPU temperature,
+//! fans and voltages without shipping our own kernel driver. Recent LHM versions no longer
+//! publish to WMI, so we read its local web server (`/data.json`), which simple overlay turns
+//! on in LHM's config. If LHM isn't running, this provider stays quiet.
 
 use super::ExtraDef;
-use std::collections::HashMap;
+use serde_json::Value;
 use std::time::{Duration, Instant};
-use wmi::{COMLibrary, Variant, WMIConnection};
+
+pub const LHM_PORT: u16 = 8085;
 
 pub struct Lhm {
-    com: Option<COMLibrary>,
-    conn: Option<WMIConnection>,
-    last_try: Option<Instant>,
+    client: Option<reqwest::blocking::Client>,
     last_read: Option<Instant>,
+    fail_until: Option<Instant>,
     cache: Vec<(String, f64)>,
     defs: Vec<ExtraDef>,
-    hw_names: HashMap<String, String>,
 }
 
 impl Lhm {
     pub fn new() -> Self {
         Self {
-            com: COMLibrary::new().ok(),
-            conn: None,
-            last_try: None,
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_millis(600))
+                .no_proxy()
+                .build()
+                .ok(),
             last_read: None,
+            fail_until: None,
             cache: Vec::new(),
             defs: Vec::new(),
-            hw_names: HashMap::new(),
         }
     }
 
     pub fn connected(&self) -> bool {
-        self.conn.is_some() && !self.cache.is_empty()
+        !self.cache.is_empty()
     }
 
     pub fn defs(&self) -> Vec<ExtraDef> {
         self.defs.clone()
     }
 
-    fn connect(&mut self) {
-        if self.conn.is_some() {
-            return;
-        }
-        if let Some(t) = self.last_try {
-            if t.elapsed() < Duration::from_secs(15) {
-                return;
-            }
-        }
-        self.last_try = Some(Instant::now());
-        let Some(com) = self.com else { return };
-        self.conn = WMIConnection::with_namespace_path("ROOT\\LibreHardwareMonitor", com).ok();
-        if let Some(c) = &self.conn {
-            let rows: Vec<HashMap<String, Variant>> =
-                c.raw_query("SELECT Identifier, Name FROM Hardware").unwrap_or_default();
-            self.hw_names = rows
-                .iter()
-                .filter_map(|r| Some((s(r.get("Identifier")?)?, s(r.get("Name")?)?)))
-                .collect();
-        }
-    }
-
     pub fn sample(&mut self, out: &mut Vec<(String, f64)>) {
-        self.connect();
         let fresh = self.last_read.map(|t| t.elapsed() < Duration::from_millis(900)).unwrap_or(false);
-        if !fresh {
-            if let Some(c) = &self.conn {
-                match c.raw_query::<HashMap<String, Variant>>(
-                    "SELECT Identifier, Name, SensorType, Value, Parent FROM Sensor",
-                ) {
-                    Ok(rows) if !rows.is_empty() => {
-                        self.read(rows);
-                        self.last_read = Some(Instant::now());
-                    }
-                    _ => {
-                        // LHM closed: drop the connection and retry later.
-                        self.conn = None;
-                        self.cache.clear();
-                    }
+        let backoff = self.fail_until.map(|t| Instant::now() < t).unwrap_or(false);
+        if !fresh && !backoff {
+            match self.fetch() {
+                Some(root) => {
+                    self.read(&root);
+                    self.last_read = Some(Instant::now());
+                    self.fail_until = None;
+                }
+                None => {
+                    // LHM closed or its web server is off: retry in a few seconds.
+                    self.cache.clear();
+                    self.fail_until = Some(Instant::now() + Duration::from_secs(3));
                 }
             }
         }
         out.extend(self.cache.iter().cloned());
     }
 
-    fn read(&mut self, rows: Vec<HashMap<String, Variant>>) {
-        let mut vals = Vec::with_capacity(rows.len() + 8);
-        let mut defs = Vec::with_capacity(rows.len());
+    fn fetch(&self) -> Option<Value> {
+        let c = self.client.as_ref()?;
+        let url = format!("http://127.0.0.1:{LHM_PORT}/data.json");
+        c.get(url).send().ok()?.error_for_status().ok()?.json().ok()
+    }
+
+    fn read(&mut self, root: &Value) {
+        let mut sensors = Vec::new();
+        walk(root, "", &mut sensors);
+
+        let mut vals = Vec::with_capacity(sensors.len() + 8);
+        let mut defs = Vec::with_capacity(sensors.len());
         let mut mapped: Vec<(String, f64)> = Vec::new();
 
-        for r in &rows {
-            let (Some(id), Some(name), Some(kind), Some(value)) = (
-                r.get("Identifier").and_then(s),
-                r.get("Name").and_then(s),
-                r.get("SensorType").and_then(s),
-                r.get("Value").and_then(f),
-            ) else {
-                continue;
-            };
-            let parent = r.get("Parent").and_then(s).unwrap_or_default();
-            let (unit, scale) = unit_for(&kind);
-            let value = value * scale;
-            let key = format!("lhm{}", id.replace('/', "."));
-            let hw = self.hw_names.get(&parent).cloned().unwrap_or_else(|| parent.clone());
+        for s in &sensors {
+            let key = format!("lhm{}", s.id.replace('/', "."));
             defs.push(ExtraDef {
                 id: key.clone(),
-                name: format!("{name} ({})", kind.to_lowercase()),
-                unit: unit.into(),
-                group: hw,
+                name: format!("{} ({})", s.name, s.kind.to_lowercase()),
+                unit: s.unit.into(),
+                group: s.hw.clone(),
             });
-            vals.push((key, value));
+            vals.push((key, s.value));
 
             // Well-known ids, used when no better source reported them.
-            let cpu = parent.contains("cpu");
-            let gpu = parent.contains("gpu");
-            let n = name.to_lowercase();
-            let well_known = match kind.as_str() {
+            let cpu = s.id.contains("cpu");
+            let gpu = s.id.contains("gpu");
+            let n = s.name.to_lowercase();
+            let well_known = match s.kind.as_str() {
                 "Temperature" if cpu && (n == "cpu package" || n.starts_with("core (tctl") || n == "package") => Some("cpu_temp"),
                 "Power" if cpu && (n == "cpu package" || n == "package") => Some("cpu_power"),
                 "Temperature" if gpu && n.contains("hot spot") => Some("gpu_hotspot"),
@@ -129,8 +103,19 @@ impl Lhm {
             };
             if let Some(w) = well_known {
                 if !mapped.iter().any(|(k, _)| k == w) {
-                    mapped.push((w.into(), value));
+                    mapped.push((w.into(), s.value));
                 }
+            }
+        }
+        // Fallback CPU temperature: hottest core when there's no package sensor.
+        if !mapped.iter().any(|(k, _)| k == "cpu_temp") {
+            let hottest = sensors
+                .iter()
+                .filter(|s| s.kind == "Temperature" && s.id.contains("cpu"))
+                .map(|s| s.value)
+                .fold(f64::NAN, f64::max);
+            if hottest.is_finite() {
+                mapped.push(("cpu_temp".into(), hottest));
             }
         }
         mapped.extend(vals);
@@ -139,21 +124,48 @@ impl Lhm {
     }
 }
 
-fn s(v: &Variant) -> Option<String> {
-    match v {
-        Variant::String(x) => Some(x.clone()),
-        _ => None,
+struct Reading {
+    id: String,
+    name: String,
+    kind: String,
+    unit: &'static str,
+    value: f64,
+    hw: String,
+}
+
+/// The tree is Computer > hardware (has HardwareId) > groups > sensors (have SensorId).
+fn walk(node: &Value, hw: &str, out: &mut Vec<Reading>) {
+    let text = node["Text"].as_str().unwrap_or_default();
+    let hw = if node.get("HardwareId").is_some() { text } else { hw };
+    if let (Some(id), Some(kind)) = (node["SensorId"].as_str(), node["Type"].as_str()) {
+        let (unit, scale) = unit_for(kind);
+        // RawValue is unformatted (bytes/s for throughput); Value is the display string.
+        let value = num(&node["RawValue"])
+            .map(|v| v * scale)
+            .or_else(|| num(&node["Value"]));
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            out.push(Reading { id: id.into(), name: text.into(), kind: kind.into(), unit, value, hw: hw.into() });
+        }
+    }
+    if let Some(children) = node["Children"].as_array() {
+        for c in children {
+            walk(c, hw, out);
+        }
     }
 }
 
-fn f(v: &Variant) -> Option<f64> {
-    match v {
-        Variant::R4(x) => Some(*x as f64),
-        Variant::R8(x) => Some(*x),
-        Variant::I4(x) => Some(*x as f64),
-        Variant::UI4(x) => Some(*x as f64),
-        _ => None,
+/// A number, or the leading number of a string like "45.5 °C" or "45,5 °C".
+fn num(v: &Value) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return Some(n);
     }
+    let s = v.as_str()?.trim();
+    let end = s
+        .char_indices()
+        .find(|(i, c)| !(c.is_ascii_digit() || *c == '.' || *c == ',' || (*i == 0 && *c == '-')))
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    s[..end].replace(',', ".").parse().ok()
 }
 
 fn unit_for(kind: &str) -> (&'static str, f64) {

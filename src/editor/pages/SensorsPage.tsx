@@ -63,7 +63,7 @@ export function SourceCards({ status, compact }: { status: Status | null; compac
 }
 
 function LhmActions() {
-  const [st, setSt] = useState<{ installed: boolean; running: boolean } | null>(null);
+  const [st, setSt] = useState<{ installed: boolean; running: boolean; serving: boolean } | null>(null);
   const [busy, setBusy] = useState<"" | "install" | "start">("");
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -94,8 +94,17 @@ function LhmActions() {
         {st.installed && !st.running && (
           <Button small variant="primary" onClick={() => run("start")} disabled={!!busy}>{busy ? "Starting" : "Start it"}</Button>
         )}
-        {st.running && <span className="muted">Running, waiting for its first readings</span>}
+        {st.running && st.serving && <span className="muted">Running, waiting for its first readings</span>}
+        {st.running && !st.serving && st.installed && (
+          <Button small variant="primary" onClick={() => run("start")} disabled={!!busy}>{busy ? "Restarting" : "Restart it"}</Button>
+        )}
       </div>
+      {st.running && !st.serving && (
+        <p className="muted small">
+          It&apos;s running but not sharing readings. Restart it from here, or in LibreHardwareMonitor turn on Options, Remote Web Server, Run
+          (port 8085).
+        </p>
+      )}
       {!st.installed && <p className="muted small">Downloads it from its official GitHub page and runs it hidden in the tray. Windows asks for admin once per start.</p>}
       {err && <p className="error">{err}</p>}
     </>
