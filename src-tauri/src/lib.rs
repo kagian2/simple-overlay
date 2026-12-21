@@ -480,6 +480,14 @@ async fn download_presentmon(app: AppHandle) -> Result<String, String> {
 pub fn run() {
     let minimized = std::env::args().any(|a| a == "--minimized");
 
+    // When this instance runs as administrator, Windows blocks messages from a
+    // normal-rights second launch, so double-clicking the exe again did nothing.
+    // Let the single-instance "show yourself" message (WM_COPYDATA) through.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilter, MSGFLT_ADD, WM_COPYDATA};
+        let _ = ChangeWindowMessageFilter(WM_COPYDATA, MSGFLT_ADD);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
