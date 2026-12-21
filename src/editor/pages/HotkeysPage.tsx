@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { DEFAULT_HOTKEYS } from "../../shared/presets";
 import type { Hotkeys } from "../../shared/types";
 import { useEditor } from "../store";
 import { Button } from "../ui";
@@ -7,6 +8,7 @@ const ACTIONS: { key: keyof Hotkeys; name: string; hint: string }[] = [
   { key: "toggleOverlay", name: "Show or hide the overlay", hint: "Works in any game, even when this window is closed." },
   { key: "nextLayout", name: "Switch to the next layout", hint: "Cycles through your layouts in order." },
   { key: "toggleRecording", name: "Start or stop recording", hint: "Saves every sensor to a file and sums up the session." },
+  { key: "toggleCrosshair", name: "Show or hide the crosshair", hint: "Toggles every crosshair widget, for games that already have one." },
 ];
 
 const MODS = ["Control", "Shift", "Alt", "Meta"];
@@ -86,7 +88,7 @@ export function HotkeysPage() {
         </div>
       )}
       <div>
-        <Button variant="ghost" onClick={() => update((c) => void (c.hotkeys = { toggleOverlay: "Ctrl+Shift+O", nextLayout: "Ctrl+Shift+L", toggleRecording: "Ctrl+Shift+R" }))}>
+        <Button variant="ghost" onClick={() => update((c) => void (c.hotkeys = { ...DEFAULT_HOTKEYS }))}>
           Restore default shortcuts
         </Button>
       </div>

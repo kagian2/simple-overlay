@@ -64,6 +64,11 @@ pub struct Shared {
     pub status: Mutex<Status>,
     pub recording: Mutex<Option<Session>>,
     pub close_to_tray: AtomicBool,
+    /// Raw config and latest snapshot as JSON, for the OBS browser source.
+    pub config_json: Mutex<String>,
+    pub snapshot_json: Mutex<String>,
+    /// True when we launched LibreHardwareMonitor and should close it on exit.
+    pub started_lhm: AtomicBool,
     pub rec_dir: PathBuf,
     pub pm_dirs: Vec<PathBuf>,
 }
@@ -76,6 +81,9 @@ impl Shared {
             status: Mutex::new(Status { elevated: winutil::is_elevated(), ..Default::default() }),
             recording: Mutex::new(None),
             close_to_tray: AtomicBool::new(true),
+            config_json: Mutex::new(String::new()),
+            snapshot_json: Mutex::new(String::new()),
+            started_lhm: AtomicBool::new(false),
             rec_dir,
             pm_dirs,
         }
@@ -170,7 +178,11 @@ fn run(app: AppHandle, shared: Arc<Shared>) {
         }
 
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        let _ = app.emit("snapshot", Snapshot { t, v, ft, fg: fg_exe });
+        let snap = Snapshot { t, v, ft, fg: fg_exe };
+        if let Ok(j) = serde_json::to_string(&snap) {
+            *shared.snapshot_json.lock().unwrap() = j;
+        }
+        let _ = app.emit("snapshot", snap);
 
         let interval = Duration::from_millis(settings.sample_ms.clamp(100, 5000));
         let spent = t0.elapsed();

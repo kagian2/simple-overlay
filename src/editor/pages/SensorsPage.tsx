@@ -56,15 +56,49 @@ export function SourceCards({ status, compact }: { status: Status | null; compac
           Windows doesn't expose CPU temperature, fans or voltages without a driver. Run LibreHardwareMonitor in the background and
           all of its sensors show up here.
         </p>
-        {!status?.lhm && (
-          <div className="row">
-            <Button small onClick={() => import("@tauri-apps/plugin-opener").then((o) => o.openUrl("https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases"))}>
-              Get LibreHardwareMonitor
-            </Button>
-          </div>
-        )}
+        {!status?.lhm && <LhmActions />}
       </article>
     </div>
+  );
+}
+
+function LhmActions() {
+  const [st, setSt] = useState<{ installed: boolean; running: boolean } | null>(null);
+  const [busy, setBusy] = useState<"" | "install" | "start">("");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    const load = () => api.lhmStatus().then(setSt).catch(() => {});
+    load();
+    const id = window.setInterval(load, 3000);
+    return () => clearInterval(id);
+  }, []);
+  const run = async (what: "install" | "start") => {
+    setBusy(what);
+    setErr("");
+    try {
+      await (what === "install" ? api.installLhm() : api.startLhm());
+    } catch (e) {
+      setErr(String(e));
+    }
+    setBusy("");
+  };
+  if (!st) return null;
+  return (
+    <>
+      <div className="row gap-xs wrap">
+        {!st.installed && (
+          <Button small variant="primary" onClick={() => run("install")} disabled={!!busy}>
+            {busy === "install" ? "Downloading" : "Install automatically"}
+          </Button>
+        )}
+        {st.installed && !st.running && (
+          <Button small variant="primary" onClick={() => run("start")} disabled={!!busy}>{busy ? "Starting" : "Start it"}</Button>
+        )}
+        {st.running && <span className="muted">Running, waiting for its first readings</span>}
+      </div>
+      {!st.installed && <p className="muted small">Downloads it from its official GitHub page and runs it hidden in the tray. Windows asks for admin once per start.</p>}
+      {err && <p className="error">{err}</p>}
+    </>
   );
 }
 

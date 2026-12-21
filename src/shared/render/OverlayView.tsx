@@ -4,6 +4,8 @@ import type { LiveView } from "../live";
 import { displayUnit, formatValue, maxFor } from "../sensors";
 import type { Anchor, Item, Widget, WidgetStyle } from "../types";
 import { niceMax, Ring, Spark } from "./marks";
+import { CrosshairMark } from "./Crosshair";
+import { BASE_CROSSHAIR } from "../presets";
 import "./overlay-widgets.css";
 
 const ANCHOR_FRAC: Record<Anchor, [number, number]> = {
@@ -169,10 +171,22 @@ function Minimal({ ctx, w }: { ctx: Ctx; w: Widget }) {
   );
 }
 
-export function WidgetBody({ w, live }: { w: Widget; live: LiveView }) {
+function TextBody({ ctx, w }: { ctx: Ctx; w: Widget }) {
+  const text = (w.text ?? "").replace(/\{([a-z0-9_.]+)\}/gi, (m, id: string) => {
+    const d = ctx.def(id);
+    if (d.group === "Other" && !(id in ctx.live.snap.v)) return m;
+    return formatValue(id, ctx.live.snap.v[id], d.unit);
+  });
+  return <div className="so-text" style={{ whiteSpace: "pre", textAlign: w.style.direction === "column" ? "center" : undefined }}>{text || " "}</div>;
+}
+
+export function WidgetBody({ w, live, physical = true }: { w: Widget; live: LiveView; physical?: boolean }) {
   const def = useDef();
   const ctx: Ctx = { live, def };
   const s = w.style;
+  if (w.kind === "crosshair") {
+    return <div className="so-crosshair"><CrosshairMark c={w.crosshair ?? BASE_CROSSHAIR} physical={physical} /></div>;
+  }
   const pad = w.kind === "pill" ? `${s.padding}px ${Math.round(s.padding * 1.8)}px` : w.kind === "strip" ? `${s.padding}px ${s.padding * 2}px` : `${s.padding}px`;
   const style: CSSProperties = {
     fontFamily: `"${s.font}", "Segoe UI Variable Text", "Segoe UI", sans-serif`,
@@ -190,10 +204,11 @@ export function WidgetBody({ w, live }: { w: Widget; live: LiveView }) {
     : w.kind === "gauges" ? <Gauges ctx={ctx} w={w} />
     : w.kind === "graph" ? <Graphs ctx={ctx} w={w} />
     : w.kind === "minimal" ? <Minimal ctx={ctx} w={w} />
+    : w.kind === "text" ? <TextBody ctx={ctx} w={w} />
     : <InlineRow ctx={ctx} w={w} />;
   return (
     <div className={`so-widget so-${w.kind}${s.outline ? " so-outline" : ""}`} style={style}>
-      {w.items.length ? body : <span className="so-empty">Add a sensor</span>}
+      {w.items.length || w.kind === "text" ? body : <span className="so-empty">Add a sensor</span>}
     </div>
   );
 }
@@ -204,12 +219,20 @@ export interface EditHooks {
 }
 
 export function OverlayView({
-  widgets, live, width, height, edit,
-}: { widgets: Widget[]; live: LiveView; width: number; height: number; edit?: EditHooks }) {
+  widgets, live, width, height, edit, surface, physical = true,
+}: {
+  widgets: Widget[]; live: LiveView; width: number; height: number; edit?: EditHooks;
+  /** Filters widgets by where they should appear. The editor shows all of them. */
+  surface?: "screen" | "stream";
+  /** False in scaled previews, where crosshairs shouldn't compensate for display scaling. */
+  physical?: boolean;
+}) {
   return (
     <div className="so-root" style={{ width, height }}>
       {widgets.map((w) => {
         if (w.hidden && !edit) return null;
+        const show = w.show ?? "both";
+        if (surface && show !== "both" && show !== surface) return null;
         const [ax, ay] = ANCHOR_FRAC[w.anchor];
         const style: CSSProperties = {
           left: w.x * width,
@@ -222,11 +245,11 @@ export function OverlayView({
           <div
             key={w.id}
             data-widget={w.id}
-            className={`so-pos${edit ? " so-editable" : ""}${edit?.selected === w.id ? " so-selected" : ""}`}
+            className={`so-pos${edit ? " so-editable" : ""}${edit?.selected === w.id ? " so-selected" : ""}${edit && show === "stream" ? " so-stream-only" : ""}`}
             style={style}
             onPointerDown={edit ? (e) => edit.onPointerDown(e, w) : undefined}
           >
-            <WidgetBody w={w} live={live} />
+            <WidgetBody w={w} live={live} physical={physical} />
           </div>
         );
       })}

@@ -1,7 +1,28 @@
 export type Anchor = "tl" | "tc" | "tr" | "ml" | "mc" | "mr" | "bl" | "bc" | "br";
 
 /** How a widget lays out its sensors. */
-export type WidgetKind = "pill" | "strip" | "classic" | "gauges" | "graph" | "minimal";
+export type WidgetKind = "pill" | "strip" | "classic" | "gauges" | "graph" | "minimal" | "crosshair" | "text";
+
+/** Where a widget appears: the player's screen, the OBS browser source, or both. */
+export type Surface = "both" | "screen" | "stream";
+
+export type CrosshairShape = "cross" | "t" | "x" | "dot" | "circle" | "circle-dot" | "chevron" | "image";
+
+export interface Crosshair {
+  shape: CrosshairShape;
+  color: string;
+  /** Arm length, or ring radius, in screen pixels. */
+  size: number;
+  thickness: number;
+  gap: number;
+  dot: boolean;
+  dotSize: number;
+  outline: boolean;
+  outlineColor: string;
+  outlineWidth: number;
+  image?: string;
+  imageSize: number;
+}
 
 export interface Item {
   id: string;
@@ -54,8 +75,12 @@ export interface Widget {
   scale: number;
   opacity: number;
   hidden?: boolean;
+  show?: Surface;
   items: Item[];
   style: WidgetStyle;
+  crosshair?: Crosshair;
+  /** Text widget content. {sensor_id} inserts a live value. */
+  text?: string;
 }
 
 export interface Layout {
@@ -67,6 +92,7 @@ export interface Layout {
 export interface Profile {
   id: string;
   exe: string;
+  /** Empty = the default (active) layout. */
   layoutId: string;
 }
 
@@ -74,6 +100,7 @@ export interface Hotkeys {
   toggleOverlay: string;
   nextLayout: string;
   toggleRecording: string;
+  toggleCrosshair: string;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -93,6 +120,15 @@ export interface Config {
   overlayVisible: boolean;
   scene: StageScene;
   snap: boolean;
+  /** Only draw the overlay while a game from the profiles list has focus. */
+  focusOnly: boolean;
+  hideFromCapture: boolean;
+  obsEnabled: boolean;
+  obsPort: number;
+  /** 0 = off, up to 0.85 = heavy averaging of displayed values. */
+  smoothing: number;
+  autoUpdate: boolean;
+  lhmAutoStart: boolean;
 }
 
 export interface SensorDef {

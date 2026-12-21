@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, listen } from "../shared/bridge";
+import { api, inTauri, listen, type UpdateInfo } from "../shared/bridge";
 import { defaultConfig, normalizeConfig } from "../shared/presets";
 import type { Config, Layout, Widget } from "../shared/types";
 
@@ -15,6 +15,8 @@ interface EditorState {
   future: Config[];
   saveErrors: string[];
   toast: string | null;
+  update_: UpdateInfo | null;
+  setUpdate: (u: UpdateInfo | null) => void;
   init: () => Promise<void>;
   /** Mutates a copy of the config. `history: false` for continuous edits (drag, sliders mid-move). */
   update: (fn: (c: Config) => void, opts?: { history?: boolean }) => void;
@@ -50,6 +52,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   future: [],
   saveErrors: [],
   toast: null,
+  update_: null,
+  setUpdate: (u) => set({ update_: u }),
 
   init: async () => {
     const json = await api.loadConfig().catch(() => null);
@@ -61,9 +65,18 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     set({ config, loaded: true });
     scheduleSave(config);
+    if (inTauri && config.autoUpdate) api.checkUpdate().then((u) => u && set({ update_: u })).catch(() => {});
 
     listen<boolean>("overlay-visible", (v) => get().update((c) => void (c.overlayVisible = v), { history: false }));
     listen<string>("hotkey", (action) => {
+      if (action === "toggle-crosshair") {
+        get().update((c) => {
+          const all = c.layouts.flatMap((l) => l.widgets).filter((w) => w.kind === "crosshair");
+          const show = all.every((w) => w.hidden);
+          all.forEach((w) => (w.hidden = !show));
+        }, { history: false });
+        return;
+      }
       if (action !== "next-layout") return;
       get().update((c) => {
         const i = c.layouts.findIndex((l) => l.id === c.activeLayoutId);

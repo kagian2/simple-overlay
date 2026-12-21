@@ -37,12 +37,32 @@ function notify() {
   subs.forEach((f) => f());
 }
 
+// Smoothing averages the displayed numbers only; graphs and recordings keep raw values.
+let alpha = 0;
+const smoothed: Record<string, number> = {};
+const NO_SMOOTH = new Set(["battery_charging", "fps_low1", "fps_low01"]);
+
+export function setSmoothing(a: number) {
+  alpha = Math.max(0, Math.min(0.9, a || 0));
+}
+
+function smooth(s: Snapshot): Snapshot {
+  if (alpha <= 0) return s;
+  const v: Record<string, number> = {};
+  for (const [k, x] of Object.entries(s.v)) {
+    const prev = smoothed[k];
+    v[k] = prev === undefined || NO_SMOOTH.has(k) ? x : prev * alpha + x * (1 - alpha);
+    smoothed[k] = v[k];
+  }
+  return { ...s, v };
+}
+
 let started = false;
 export function startLive() {
   if (started) return;
   started = true;
   listen<Snapshot>("snapshot", (s) => {
-    latest = s;
+    latest = smooth(s);
     push(history, s);
     frametimes = pushFt(frametimes, s.ft);
     if (!demo) notify();

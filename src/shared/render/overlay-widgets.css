@@ -72,3 +72,21 @@
 }
 .so-editable:hover::after { border-color: rgba(255, 255, 255, 0.45); }
 .so-selected::after { border-style: solid; border-color: #3cc2ae !important; }
+
+.so-crosshair { line-height: 0; }
+.so-text { line-height: 1.25; }
+.so-stream-only::before {
+  content: "Stream only";
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  margin-bottom: calc(6px * var(--inv, 1));
+  padding: calc(1px * var(--inv, 1)) calc(5px * var(--inv, 1));
+  border-radius: calc(4px * var(--inv, 1));
+  background: #7c5cff;
+  color: #fff;
+  font: 600 calc(10px * var(--inv, 1)) "Segoe UI", sans-serif;
+  -webkit-text-stroke: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}

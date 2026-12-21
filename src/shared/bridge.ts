@@ -5,6 +5,9 @@ import type { MonitorInfo, RecordingSummary, Snapshot, Status } from "./types";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** The OBS browser source page: no Tauri, data polled from the app's local server. */
+export const inObs = !inTauri && typeof location !== "undefined" && /\/obs(\.html)?$/.test(location.pathname);
+
 export interface CatalogMsg {
   available: string[];
   extra: { id: string; name: string; unit: string; group: string }[];
@@ -13,6 +16,7 @@ export interface CatalogMsg {
 type Unlisten = () => void;
 
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (inObs) return obsInvoke(cmd) as T;
   if (!inTauri) return mockInvoke(cmd, args) as T;
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(cmd, args);
@@ -21,7 +25,14 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
 export function listen<T>(event: string, cb: (payload: T) => void): Unlisten {
   let off: Unlisten | undefined;
   let dead = false;
-  if (inTauri) {
+  if (inObs) {
+    let set = obsSubs.get(event);
+    if (!set) obsSubs.set(event, (set = new Set()));
+    const fn = cb as (p: unknown) => void;
+    set.add(fn);
+    startObsPoll();
+    off = () => set!.delete(fn);
+  } else if (inTauri) {
     import("@tauri-apps/api/event").then(({ listen }) =>
       listen<T>(event, (e) => cb(e.payload)).then((u) => (dead ? u() : (off = u))),
     );
@@ -51,7 +62,71 @@ export const api = {
   writeText: (path: string, contents: string) => invoke<void>("write_text", { path, contents }),
   relaunchAdmin: () => invoke<boolean>("relaunch_admin"),
   downloadPresentmon: () => invoke<string>("download_presentmon"),
+  lhmStatus: () => invoke<{ installed: boolean; running: boolean }>("lhm_status"),
+  installLhm: () => invoke<void>("install_lhm"),
+  startLhm: () => invoke<void>("start_lhm"),
+  processes: () => invoke<ProcInfo[]>("list_processes"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: (url: string) => invoke<void>("install_update", { url }),
+  obsStatus: () => invoke<{ running: boolean; url: string | null; error: string | null }>("obs_status"),
 };
+
+export interface ProcInfo {
+  exe: string;
+  title: string;
+  windowed: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string;
+  url: string;
+}
+
+// ---------- OBS browser source ----------
+
+const obsSubs = new Map<string, Set<(p: unknown) => void>>();
+let obsState: { config: unknown; snap: Snapshot | null; catalog: CatalogMsg | null } | null = null;
+let obsPolling = false;
+let obsFirst: Promise<void> | null = null;
+let lastT = 0;
+let lastConfig = "";
+const obsApi = () => new URLSearchParams(location.search).get("api") ?? location.origin;
+
+async function obsFetch() {
+  try {
+    const r = await fetch(`${obsApi()}/api/state`, { cache: "no-store" });
+    obsState = await r.json();
+  } catch {
+    return;
+  }
+  const emit = (e: string, p: unknown) => obsSubs.get(e)?.forEach((f) => f(p));
+  if (obsState?.snap && obsState.snap.t !== lastT) {
+    lastT = obsState.snap.t;
+    emit("snapshot", obsState.snap);
+  }
+  const cfg = JSON.stringify(obsState?.config ?? null);
+  if (cfg !== lastConfig) {
+    lastConfig = cfg;
+    emit("config", cfg);
+    if (obsState?.catalog) emit("catalog", obsState.catalog);
+  }
+}
+
+function startObsPoll() {
+  if (obsPolling) return;
+  obsPolling = true;
+  window.setInterval(obsFetch, 250);
+}
+
+async function obsInvoke(cmd: string): Promise<unknown> {
+  obsFirst ??= obsFetch();
+  await obsFirst;
+  if (cmd === "load_config") return obsState?.config ? JSON.stringify(obsState.config) : null;
+  if (cmd === "get_catalog") return obsState?.catalog ?? { available: [], extra: [] };
+  return null;
+}
 
 // ---------- demo data ----------
 
@@ -113,6 +188,17 @@ function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown {
       return [{ index: 0, name: "Display 1", width: 1920, height: 1080, scale: 1, primary: true }];
     case "list_recordings":
       return [];
+    case "list_processes":
+      return [
+        { exe: "cs2.exe", title: "Counter-Strike 2", windowed: true },
+        { exe: "discord.exe", title: "Discord", windowed: true },
+        { exe: "eldenring.exe", title: "ELDEN RING", windowed: true },
+        { exe: "steam.exe", title: "", windowed: false },
+      ];
+    case "lhm_status":
+      return { installed: false, running: false };
+    case "obs_status":
+      return { running: false, url: null, error: null };
     case "recordings_dir":
       return "";
     default:

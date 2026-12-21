@@ -1,7 +1,10 @@
 import { useState } from "react";
 import {
-  ArrowDown, ArrowUp, ChartSpline, CircleGauge, Copy, Eye, EyeOff, Minus, Plus, Rows3, Pill, PanelTop, Trash2, Type,
+  ArrowDown, ArrowUp, CaseSensitive, ChartSpline, CircleGauge, Copy, Crosshair, Eye, EyeOff, Hash, Minus, Plus, Rows3, Pill, PanelTop, Trash2,
 } from "lucide-react";
+import { CrosshairEditor } from "./CrosshairEditor";
+import { BASE_CROSSHAIR } from "../../shared/presets";
+import type { Surface } from "../../shared/types";
 import { useDef } from "../../shared/catalog";
 import { newWidget, uid } from "../../shared/presets";
 import type { Widget, WidgetKind, WidgetStyle } from "../../shared/types";
@@ -16,7 +19,9 @@ export const KINDS: { kind: WidgetKind; name: string; hint: string; icon: typeof
   { kind: "classic", name: "Classic", hint: "Rows grouped by device", icon: Rows3 },
   { kind: "gauges", name: "Gauges", hint: "Ring per sensor", icon: CircleGauge },
   { kind: "graph", name: "Graph", hint: "Live history per sensor", icon: ChartSpline },
-  { kind: "minimal", name: "Minimal", hint: "Numbers only, no box", icon: Type },
+  { kind: "minimal", name: "Minimal", hint: "Numbers only, no box", icon: Hash },
+  { kind: "crosshair", name: "Crosshair", hint: "Centered aim point", icon: Crosshair },
+  { kind: "text", name: "Text", hint: "Your own words and live values", icon: CaseSensitive },
 ];
 
 const FONTS = ["Bahnschrift", "Segoe UI Variable Display", "Segoe UI", "Cascadia Mono", "Consolas", "Arial", "Verdana", "Impact"];
@@ -106,6 +111,8 @@ function WidgetInspector({ w }: { w: Widget }) {
       [x.items[i], x.items[j]] = [x.items[j], x.items[i]];
     });
 
+  const isCross = w.kind === "crosshair";
+  const isText = w.kind === "text";
   const s = w.style;
   const canSpark = w.kind !== "gauges" && w.kind !== "graph";
   const needsMax = w.kind === "gauges" || w.kind === "graph";
@@ -126,7 +133,11 @@ function WidgetInspector({ w }: { w: Widget }) {
       <Section title="Style">
         <div className="kind-row">
           {KINDS.map(({ kind, name, icon: Icon }) => (
-            <button key={kind} type="button" className={`kind-chip${w.kind === kind ? " on" : ""}`} onClick={() => set((x) => void (x.kind = kind))} title={name}>
+            <button key={kind} type="button" className={`kind-chip${w.kind === kind ? " on" : ""}`} onClick={() => set((x) => {
+              x.kind = kind;
+              if (kind === "crosshair") x.crosshair ??= { ...BASE_CROSSHAIR };
+              if (kind === "text") x.text ??= "";
+            })} title={name}>
               <Icon size={15} strokeWidth={1.75} />
               {name}
             </button>
@@ -134,7 +145,20 @@ function WidgetInspector({ w }: { w: Widget }) {
         </div>
       </Section>
 
-      <Section title={`Sensors (${w.items.length})`} actions={<Button small onClick={() => setPicking(true)}><Plus size={14} /> Add</Button>}>
+      {isCross && <CrosshairEditor w={w} />}
+
+      {isText && (
+        <Section title="Text">
+          <textarea
+            className="text-area" rows={3} value={w.text ?? ""} onFocus={checkpoint}
+            placeholder="Type anything. {fps} or {gpu_temp} inserts a live value."
+            onChange={(e) => live((x) => void (x.text = e.target.value))}
+          />
+          <p className="muted small">Insert a reading with its name in braces: {"{fps}"}, {"{cpu_temp}"}, {"{time}"}. The Sensors page lists every name.</p>
+        </Section>
+      )}
+
+      {!isCross && !isText && <Section title={`Sensors (${w.items.length})`} actions={<Button small onClick={() => setPicking(true)}><Plus size={14} /> Add</Button>}>
         {w.items.length === 0 && <p className="muted">Add the readings you want this widget to show.</p>}
         <ul className="item-list">
           {w.items.map((it, i) => {
@@ -179,9 +203,13 @@ function WidgetInspector({ w }: { w: Widget }) {
             );
           })}
         </ul>
-      </Section>
+      </Section>}
 
       <Section title="Position">
+        <Field label="Show on" hint={(w.show ?? "both") === "stream" ? "Only in the OBS source, never on your screen" : (w.show ?? "both") === "screen" ? "Never in the OBS source" : undefined}>
+          <Segmented<Surface> value={w.show ?? "both"} onChange={(v) => set((x) => void (x.show = v))}
+            options={[{ value: "both", label: "Both" }, { value: "screen", label: "My screen" }, { value: "stream", label: "Stream only" }]} />
+        </Field>
         <Field label="Anchor" hint="Grows away from this point">
           <AnchorPicker value={w.anchor} onChange={(a) => set((x) => {
             const [ax, ay] = anchorFrac(a);
@@ -205,7 +233,7 @@ function WidgetInspector({ w }: { w: Widget }) {
         </Field>
       </Section>
 
-      <Section title="Text">
+      {!isCross && <Section title={isText ? "Font" : "Text"}>
         <Field label="Font">
           <Select value={FONTS.includes(s.font) ? s.font : "custom"} width={180}
             options={[...FONTS.map((f) => ({ value: f, label: f })), { value: "custom", label: "Other font…" }]}
@@ -229,9 +257,9 @@ function WidgetInspector({ w }: { w: Widget }) {
         <Field label="Show labels"><Toggle checked={s.showLabels} onChange={(v) => st("showLabels", v)} label="Show labels" /></Field>
         <Field label="Show units"><Toggle checked={s.showUnits} onChange={(v) => st("showUnits", v)} label="Show units" /></Field>
         <Field label="Outline" hint="Readable without a background"><Toggle checked={s.outline} onChange={(v) => st("outline", v)} label="Outline" /></Field>
-      </Section>
+      </Section>}
 
-      <Section title="Box">
+      {!isCross && <Section title="Box">
         <Field label="Background"><ColorField value={s.bg} onCommit={checkpoint} onChange={(v) => st("bg", v, true)} /></Field>
         <Field label="Background opacity">
           <Slider value={s.bgOpacity} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onCommit={checkpoint} onChange={(v) => st("bgOpacity", v, true)} />
@@ -247,8 +275,8 @@ function WidgetInspector({ w }: { w: Widget }) {
         </Field>
         <Field label="Shadow"><Toggle checked={s.shadow} onChange={(v) => st("shadow", v)} label="Shadow" /></Field>
         {w.kind !== "classic" && (
-          <Field label="Direction">
-            <Segmented value={s.direction} onChange={(v) => st("direction", v)} options={[{ value: "row", label: "Across" }, { value: "column", label: "Down" }]} />
+          <Field label={isText ? "Alignment" : "Direction"}>
+            <Segmented value={s.direction} onChange={(v) => st("direction", v)} options={isText ? [{ value: "row", label: "Left" }, { value: "column", label: "Center" }] : [{ value: "row", label: "Across" }, { value: "column", label: "Down" }]} />
           </Field>
         )}
         {(w.kind === "pill" || w.kind === "strip") && (
@@ -256,9 +284,9 @@ function WidgetInspector({ w }: { w: Widget }) {
             <Segmented value={s.separator} onChange={(v) => st("separator", v)} options={[{ value: "none", label: "None" }, { value: "dot", label: "Dot" }, { value: "bar", label: "Line" }]} />
           </Field>
         )}
-      </Section>
+      </Section>}
 
-      {(w.kind === "graph" || w.kind === "gauges" || w.items.some((i) => i.spark)) && (
+      {!isCross && !isText && (w.kind === "graph" || w.kind === "gauges" || w.items.some((i) => i.spark)) && (
         <Section title={w.kind === "gauges" ? "Gauges" : "Graphs"}>
           <Field label="Default color" hint="Sensors with their own color keep it">
             <ColorField value={s.accent} onCommit={checkpoint} onChange={(v) => st("accent", v, true)} />

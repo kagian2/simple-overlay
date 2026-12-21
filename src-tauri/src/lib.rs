@@ -1,5 +1,7 @@
+mod obs;
 mod recorder;
 mod sensors;
+mod tools;
 mod winutil;
 
 use sensors::{Catalog, Shared, Status};
@@ -19,6 +21,11 @@ use tauri::{
 struct Applied {
     monitor: Option<i64>,
     hotkeys: Option<String>,
+    capture_hidden: Option<bool>,
+    obs: Option<(bool, u16)>,
+    obs_server: Option<obs::ObsServer>,
+    obs_error: Option<String>,
+    lhm_auto: Option<bool>,
 }
 
 struct AppState {
@@ -166,7 +173,40 @@ fn apply_config(app: &AppHandle, state: &AppState, json: &str) -> Vec<String> {
         .close_to_tray
         .store(v["closeToTray"].as_bool().unwrap_or(true), Ordering::Relaxed);
 
+    *state.shared.config_json.lock().unwrap() = json.to_string();
     let mut applied = state.applied.lock().unwrap();
+
+    // Invisible to OBS, Discord and screenshots, still visible on the monitor.
+    let hide = v["hideFromCapture"].as_bool().unwrap_or(false);
+    if applied.capture_hidden != Some(hide) {
+        applied.capture_hidden = Some(hide);
+        if let Some(w) = app.get_webview_window("overlay") {
+            let _ = w.set_content_protected(hide);
+        }
+    }
+
+    let obs_on = v["obsEnabled"].as_bool().unwrap_or(false);
+    let port = v["obsPort"].as_u64().unwrap_or(4477).clamp(1024, 65535) as u16;
+    if applied.obs != Some((obs_on, port)) {
+        applied.obs = Some((obs_on, port));
+        applied.obs_server = None;
+        applied.obs_error = None;
+        if obs_on {
+            match obs::start(app.clone(), state.shared.clone(), port) {
+                Ok(s) => applied.obs_server = Some(s),
+                Err(e) => applied.obs_error = Some(e),
+            }
+        }
+    }
+
+    let lhm_auto = v["lhmAutoStart"].as_bool().unwrap_or(true);
+    if applied.lhm_auto != Some(lhm_auto) {
+        applied.lhm_auto = Some(lhm_auto);
+        if lhm_auto {
+            maybe_start_lhm(app, &state.shared);
+        }
+    }
+
     let monitor = v["monitor"].as_i64().unwrap_or(-1);
     if applied.monitor != Some(monitor) {
         applied.monitor = Some(monitor);
@@ -182,6 +222,7 @@ fn apply_config(app: &AppHandle, state: &AppState, json: &str) -> Vec<String> {
         (hk["toggleOverlay"].as_str().unwrap_or("").to_string(), "toggle-overlay"),
         (hk["nextLayout"].as_str().unwrap_or("").to_string(), "next-layout"),
         (hk["toggleRecording"].as_str().unwrap_or("").to_string(), "toggle-recording"),
+        (hk["toggleCrosshair"].as_str().unwrap_or("").to_string(), "toggle-crosshair"),
     ];
     let sig = format!("{keys:?}");
     if applied.hotkeys.as_deref() != Some(sig.as_str()) {
@@ -191,7 +232,103 @@ fn apply_config(app: &AppHandle, state: &AppState, json: &str) -> Vec<String> {
     Vec::new()
 }
 
+fn data_dir(app: &AppHandle) -> PathBuf {
+    app.path().app_data_dir().unwrap_or_default()
+}
+
+/// Starts LibreHardwareMonitor if it's installed and not already running.
+fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
+    let data = data_dir(app);
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let Some(exe) = tools::lhm_exe(&data) else { return };
+        if tools::lhm_running() {
+            return;
+        }
+        if tools::start_lhm(&exe).is_ok() {
+            shared.started_lhm.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
 // ---------- commands ----------
+
+#[derive(Serialize)]
+struct LhmStatus {
+    installed: bool,
+    running: bool,
+}
+
+#[tauri::command]
+async fn lhm_status(app: AppHandle) -> LhmStatus {
+    let data = data_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || LhmStatus {
+        installed: tools::lhm_exe(&data).is_some(),
+        running: tools::lhm_running(),
+    })
+    .await
+    .unwrap_or(LhmStatus { installed: false, running: false })
+}
+
+/// Downloads, installs and starts LibreHardwareMonitor.
+#[tauri::command]
+async fn install_lhm(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let data = data_dir(&app);
+    let shared = state.shared.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let exe = tools::install_lhm(&data)?;
+        tools::start_lhm(&exe)?;
+        shared.started_lhm.store(true, Ordering::Relaxed);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn start_lhm(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let data = data_dir(&app);
+    let exe = tools::lhm_exe(&data).ok_or("LibreHardwareMonitor isn't installed yet")?;
+    tools::start_lhm(&exe)?;
+    state.shared.started_lhm.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_processes() -> Vec<tools::ProcInfo> {
+    tauri::async_runtime::spawn_blocking(tools::list_processes).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn check_update() -> Result<Option<tools::UpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(tools::check_update).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || tools::download_and_run_installer(&url))
+        .await
+        .map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ObsStatus {
+    running: bool,
+    url: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+fn obs_status(state: State<AppState>) -> ObsStatus {
+    let a = state.applied.lock().unwrap();
+    ObsStatus {
+        running: a.obs_server.is_some(),
+        url: a.obs_server.as_ref().map(|s| format!("http://127.0.0.1:{}/", s.port)),
+        error: a.obs_error.clone(),
+    }
+}
 
 #[tauri::command]
 fn load_config(app: AppHandle) -> Option<String> {
@@ -466,6 +603,13 @@ pub fn run() {
             write_text,
             relaunch_admin,
             download_presentmon,
+            lhm_status,
+            install_lhm,
+            start_lhm,
+            list_processes,
+            check_update,
+            install_update,
+            obs_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building simple overlay")
@@ -473,6 +617,10 @@ pub fn run() {
             if let tauri::RunEvent::Exit = e {
                 let state = app.state::<AppState>();
                 stop_recording_inner(app, &state.shared);
+                // Close LHM if we started it (only possible when we run elevated too).
+                if state.shared.started_lhm.load(Ordering::Relaxed) {
+                    tools::kill_lhm();
+                }
             }
         });
 }

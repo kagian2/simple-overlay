@@ -1,4 +1,4 @@
-import type { Config, Item, Layout, Widget, WidgetKind, WidgetStyle } from "./types";
+import type { Config, Crosshair, Item, Layout, Widget, WidgetKind, WidgetStyle } from "./types";
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
@@ -35,6 +35,30 @@ const items = (...ids: (string | Partial<Item> & { sensor: string })[]): Item[] 
 function widget(kind: WidgetKind, name: string, pos: Pick<Widget, "x" | "y" | "anchor">, its: Item[], style: Partial<WidgetStyle>): Widget {
   return { id: uid(), name, kind, ...pos, scale: 1, opacity: 1, items: its, style: { ...BASE_STYLE, ...style } };
 }
+
+export const BASE_CROSSHAIR: Crosshair = {
+  shape: "cross",
+  color: "#3CFF8F",
+  size: 8,
+  thickness: 2,
+  gap: 4,
+  dot: false,
+  dotSize: 2,
+  outline: true,
+  outlineColor: "#000000",
+  outlineWidth: 1,
+  imageSize: 32,
+};
+
+/** Quick starting points shown in the crosshair editor. */
+export const CROSSHAIR_STYLES: { name: string; value: Partial<Crosshair> }[] = [
+  { name: "Classic", value: { shape: "cross", size: 8, thickness: 2, gap: 4, dot: false } },
+  { name: "Cross and dot", value: { shape: "cross", size: 6, thickness: 2, gap: 5, dot: true, dotSize: 2 } },
+  { name: "Dot", value: { shape: "dot", dotSize: 4, dot: true } },
+  { name: "Circle", value: { shape: "circle-dot", size: 10, thickness: 2, dot: true, dotSize: 2 } },
+  { name: "T", value: { shape: "t", size: 7, thickness: 2, gap: 3 } },
+  { name: "Chevron", value: { shape: "chevron", size: 8, thickness: 2 } },
+];
 
 export interface Preset {
   id: string;
@@ -109,6 +133,40 @@ export const PRESETS: Preset[] = [
     ],
   },
   {
+    id: "dashboard",
+    name: "Graph dashboard",
+    description: "Frametime, load and temperatures as stacked live graphs, so you can spot what's holding you back.",
+    make: () => [
+      widget("graph", "Dashboard", { x: 0.988, y: 0.5, anchor: "mr" },
+        items(
+          { sensor: "frametime", color: "#3CC2AE" },
+          { sensor: "gpu_usage", color: "#6FA8FF" },
+          { sensor: "cpu_usage", color: "#C792EA" },
+          { sensor: "gpu_temp", color: "#FF8F5A" },
+          { sensor: "cpu_temp", color: "#FFB547" },
+        ),
+        { fontSize: 12, radius: 12, padding: 12, gap: 10, bgOpacity: 0.62, graphWidth: 220, graphHeight: 40, direction: "column" }),
+    ],
+  },
+  {
+    id: "crosshair",
+    name: "Crosshair",
+    description: "A crisp crosshair in the exact center of the screen. Shape, size, gap, color and outline are all yours.",
+    make: () => [{
+      ...widget("crosshair", "Crosshair", { x: 0.5, y: 0.5, anchor: "mc" }, [], { bgOpacity: 0 }),
+      crosshair: { ...BASE_CROSSHAIR },
+    }],
+  },
+  {
+    id: "text",
+    name: "Custom text",
+    description: "Your own words, with live values mixed in. Type {fps} or {gpu_temp} to insert a reading.",
+    make: () => [{
+      ...widget("text", "Text", { x: 0.5, y: 0.03, anchor: "tc" }, [], { fontSize: 16, bgOpacity: 0.6, padding: 8, radius: 8 }),
+      text: "Playing at {fps} FPS",
+    }],
+  },
+  {
     id: "graph",
     name: "Frametime graph",
     description: "A live frametime trace with the current value. Spikes show stutter.",
@@ -123,9 +181,14 @@ export const PRESETS: Preset[] = [
 export function newWidget(kind: WidgetKind): Widget {
   const presetFor: Record<WidgetKind, string> = {
     pill: "pill", strip: "strip", classic: "classic", gauges: "gauges", minimal: "minimal", graph: "graph",
+    crosshair: "crosshair", text: "text",
   };
   const w = PRESETS.find((p) => p.id === presetFor[kind])!.make()[0];
-  return { ...w, x: 0.5, y: 0.5, anchor: "mc" };
+  return { ...w, x: 0.5, y: kind === "crosshair" ? 0.5 : 0.4, anchor: "mc" };
+}
+
+export function presetWidgets(id: string): Widget[] {
+  return PRESETS.find((p) => p.id === id)!.make();
 }
 
 export function layoutFromPreset(presetId: string, name?: string): Layout {
@@ -133,29 +196,12 @@ export function layoutFromPreset(presetId: string, name?: string): Layout {
   return { id: uid(), name: name ?? p.name, widgets: p.make() };
 }
 
-export function defaultConfig(): Config {
-  const everyday = layoutFromPreset("pill", "Everyday");
-  const bench: Layout = {
-    id: uid(),
-    name: "Benchmark",
-    widgets: [...PRESETS[2].make(), ...PRESETS[5].make()],
-  };
-  return {
-    version: 1,
-    theme: "system",
-    layouts: [everyday, bench],
-    activeLayoutId: everyday.id,
-    profiles: [],
-    hotkeys: { toggleOverlay: "Ctrl+Shift+O", nextLayout: "Ctrl+Shift+L", toggleRecording: "Ctrl+Shift+R" },
-    sampleMs: 500,
-    monitor: -1,
-    presentmonPath: "",
-    closeToTray: true,
-    overlayVisible: true,
-    scene: "day",
-    snap: true,
-  };
-}
+export const DEFAULT_HOTKEYS = {
+  toggleOverlay: "Ctrl+Shift+O",
+  nextLayout: "Ctrl+Shift+L",
+  toggleRecording: "Ctrl+Shift+R",
+  toggleCrosshair: "Ctrl+Shift+X",
+};
 
 /** Fills fields added in later versions so old configs and imports keep working. */
 export function normalizeConfig(raw: unknown): Config {
@@ -184,6 +230,38 @@ export function normalizeLayout(l: Layout): Layout {
       opacity: w.opacity ?? 1,
       items: (w.items ?? []).map((i) => ({ ...i, id: i.id || uid() })),
       style: { ...BASE_STYLE, ...(w.style ?? {}) },
+      crosshair: w.kind === "crosshair" || w.crosshair ? { ...BASE_CROSSHAIR, ...(w.crosshair ?? {}) } : undefined,
     })),
+  };
+}
+
+export function defaultConfig(): Config {
+  const everyday = layoutFromPreset("pill", "Everyday");
+  const bench: Layout = {
+    id: uid(),
+    name: "Benchmark",
+    widgets: [...presetWidgets("classic"), ...presetWidgets("graph")],
+  };
+  return {
+    version: 1,
+    theme: "system",
+    layouts: [everyday, bench],
+    activeLayoutId: everyday.id,
+    profiles: [],
+    hotkeys: DEFAULT_HOTKEYS,
+    sampleMs: 500,
+    monitor: -1,
+    presentmonPath: "",
+    closeToTray: true,
+    overlayVisible: true,
+    scene: "day",
+    snap: true,
+    focusOnly: false,
+    hideFromCapture: false,
+    obsEnabled: false,
+    obsPort: 4477,
+    smoothing: 0,
+    autoUpdate: true,
+    lhmAutoStart: true,
   };
 }

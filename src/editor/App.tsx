@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { Button } from "./ui";
 import { Activity, CircleDot, Gamepad2, Keyboard, LayoutDashboard, Settings } from "lucide-react";
 import { startCatalog } from "../shared/catalog";
 import { setDemo as setLiveDemo, startLive } from "../shared/live";
-import { inTauri } from "../shared/bridge";
+import { api, inTauri } from "../shared/bridge";
 import { LayoutPage } from "./layout/LayoutPage";
 import { HotkeysPage } from "./pages/HotkeysPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
@@ -39,6 +40,8 @@ export function App() {
   const setPage = useEditor((s) => s.setPage);
   const toast = useEditor((s) => s.toast);
   const demo = useEditor((s) => s.demo);
+  const update = useEditor((s) => s.update_);
+  const [installing, setInstalling] = useState(false);
   useTheme();
 
   useEffect(() => {
@@ -71,6 +74,16 @@ export function App() {
         ))}
       </nav>
       <main className="main">
+        {update && (
+          <div className="update-bar" role="status">
+            <span>simple overlay {update.version} is out. You have {update.current}.</span>
+            <Button small variant="primary" disabled={installing} onClick={async () => {
+              setInstalling(true);
+              try { await api.installUpdate(update.url); } catch (e) { useEditor.getState().notify(String(e)); setInstalling(false); }
+            }}>{installing ? "Downloading" : "Update now"}</Button>
+            <Button small variant="ghost" onClick={() => useEditor.getState().setUpdate(null)}>Later</Button>
+          </div>
+        )}
         {page === "layout" && <LayoutPage />}
         {page === "sensors" && <SensorsPage />}
         {page === "profiles" && <ProfilesPage />}

@@ -26,6 +26,27 @@ export function SettingsPage() {
   const status = useStatus();
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [autostart, setAutostart] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [obs, setObs] = useState<{ running: boolean; url: string | null; error: string | null } | null>(null);
+
+  useEffect(() => {
+    if (!config.obsEnabled) return;
+    const load = () => api.obsStatus().then(setObs).catch(() => {});
+    const t = window.setTimeout(load, 400);
+    return () => clearTimeout(t);
+  }, [config.obsEnabled, config.obsPort]);
+
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      const u = await api.checkUpdate();
+      if (u) useEditor.getState().setUpdate(u);
+      else notify("You have the latest version");
+    } catch (e) {
+      notify(String(e));
+    }
+    setChecking(false);
+  };
 
   useEffect(() => {
     api.monitors().then((m) => m && setMonitors(m));
@@ -58,6 +79,12 @@ export function SettingsPage() {
         <Row title="Start with Windows" hint="Opens quietly in the tray with the overlay running.">
           <Toggle checked={autostart} onChange={toggleAutostart} label="Start with Windows" />
         </Row>
+        <Row title="Check for updates" hint="Looks for a new release on GitHub when the app starts.">
+          <div className="row gap-s">
+            <Button small onClick={checkNow} disabled={checking}>{checking ? "Checking" : "Check now"}</Button>
+            <Toggle checked={config.autoUpdate} onChange={(v) => update((c) => void (c.autoUpdate = v), { history: false })} label="Check for updates on start" />
+          </div>
+        </Row>
         <Row title="Keep running when closed" hint="Closing this window leaves the overlay on screen. Quit from the tray icon.">
           <Toggle checked={config.closeToTray} onChange={(v) => update((c) => void (c.closeToTray = v), { history: false })} label="Keep running when closed" />
         </Row>
@@ -79,13 +106,50 @@ export function SettingsPage() {
           <Segmented value={config.sampleMs} onChange={(v) => update((c) => void (c.sampleMs = v), { history: false })}
             options={[{ value: 250, label: "4×/s" }, { value: 500, label: "2×/s" }, { value: 1000, label: "1×/s" }, { value: 2000, label: "Every 2 s" }]} />
         </Row>
+        <Row title="Smoothing" hint="Averages values over a moment so numbers stop flickering. Graphs and recordings stay exact.">
+          <Segmented value={config.smoothing} onChange={(v) => update((c) => void (c.smoothing = v), { history: false })}
+            options={[{ value: 0, label: "Off" }, { value: 0.4, label: "Light" }, { value: 0.65, label: "Medium" }, { value: 0.82, label: "Strong" }]} />
+        </Row>
         <Row title="PresentMon location" hint={status?.presentmon_path ? `Using ${status.presentmon_path}` : "Leave empty to find it automatically."}>
           <input className="text-input mono" style={{ width: 260 }} placeholder="C:\Tools\PresentMon.exe" value={config.presentmonPath}
             onChange={(e) => update((c) => void (c.presentmonPath = e.target.value), { history: false })} />
         </Row>
       </div>
 
+      <h2 className="group-title">Streaming and recording</h2>
+      <div className="card-list">
+        <Row title="Hide the overlay from captures" hint="You still see it. OBS, Discord screen share, Game Bar and screenshots don't.">
+          <Toggle checked={config.hideFromCapture} onChange={(v) => update((c) => void (c.hideFromCapture = v), { history: false })} label="Hide the overlay from captures" />
+        </Row>
+        <Row title="OBS browser source" hint="Widgets set to Stream only appear here, so viewers see them and you don't. Works with OBS and Streamlabs.">
+          <Toggle checked={config.obsEnabled} onChange={(v) => update((c) => void (c.obsEnabled = v), { history: false })} label="OBS browser source" />
+        </Row>
+        {config.obsEnabled && (
+          <div className="setting-row obs-detail">
+            <div>
+              {obs?.error ? <p className="error">{obs.error}. Pick another port.</p> : (
+                <>
+                  <p>In OBS, add a <strong>Browser</strong> source with this address. Set its width and height to your screen resolution.</p>
+                  <p className="muted">Turn on Hide the overlay from captures too, or widgets set to Both show up twice in a display capture.</p>
+                </>
+              )}
+            </div>
+            <div className="row gap-xs">
+              <input className="text-input mono" readOnly value={obs?.url ?? `http://127.0.0.1:${config.obsPort}/`} style={{ width: 200 }} onFocus={(e) => e.target.select()} />
+              <Button small onClick={() => { navigator.clipboard.writeText(obs?.url ?? `http://127.0.0.1:${config.obsPort}/`); notify("Address copied"); }}>Copy</Button>
+              <input className="text-input mono" type="number" min={1024} max={65535} value={config.obsPort} style={{ width: 80 }} aria-label="Port"
+                onChange={(e) => update((c) => void (c.obsPort = Number(e.target.value) || 4477), { history: false })} />
+            </div>
+          </div>
+        )}
+      </div>
+
       <h2 className="group-title">Sensor sources</h2>
+      <div className="card-list">
+        <Row title="Start LibreHardwareMonitor with simple overlay" hint="Runs it hidden in the tray for CPU temperature, fans and voltages.">
+          <Toggle checked={config.lhmAutoStart} onChange={(v) => update((c) => void (c.lhmAutoStart = v), { history: false })} label="Start LibreHardwareMonitor with simple overlay" />
+        </Row>
+      </div>
       <SourceCards status={status} compact />
 
       <h2 className="group-title">Layouts</h2>
