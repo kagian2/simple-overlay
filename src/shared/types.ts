@@ -168,6 +168,8 @@ export interface Config {
   crosshairs: SavedCrosshair[];
   /** Key or mouse button watched for the crosshair hold action ("RMB", "Shift", ...). "" = off. */
   crosshairHoldKey: string;
+  /** Relaunch elevated (through a scheduled task, so no prompt after the first time). */
+  runAsAdmin: boolean;
 }
 
 export interface SensorDef {

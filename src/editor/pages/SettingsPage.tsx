@@ -50,14 +50,17 @@ export function SettingsPage() {
 
   useEffect(() => {
     api.monitors().then((m) => m && setMonitors(m));
-    if (inTauri) import("@tauri-apps/plugin-autostart").then((a) => a.isEnabled().then(setAutostart));
+    if (inTauri) api.autostartGet().then(setAutostart).catch(() => {});
   }, []);
 
   const toggleAutostart = async (on: boolean) => {
     if (!inTauri) return;
-    const a = await import("@tauri-apps/plugin-autostart");
-    await (on ? a.enable() : a.disable());
-    setAutostart(await a.isEnabled());
+    try {
+      await api.autostartSet(on);
+    } catch (e) {
+      notify(String(e));
+    }
+    setAutostart(await api.autostartGet());
   };
 
   const reset = () => {
@@ -75,6 +78,9 @@ export function SettingsPage() {
         <Row title="Theme">
           <Segmented<Theme> value={config.theme} onChange={(v) => update((c) => void (c.theme = v), { history: false })}
             options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+        </Row>
+        <Row title="Run as administrator" hint={status?.elevated ? "On now. Needed for CPU temperatures and FPS in some games. Only the first start asks for permission." : "Needed for CPU temperatures and FPS in some games. Takes effect next start; Windows asks once."}>
+          <Toggle checked={config.runAsAdmin} onChange={(v) => update((c) => void (c.runAsAdmin = v), { history: false })} label="Run as administrator" />
         </Row>
         <Row title="Start with Windows" hint="Opens quietly in the tray with the overlay running.">
           <Toggle checked={autostart} onChange={toggleAutostart} label="Start with Windows" />

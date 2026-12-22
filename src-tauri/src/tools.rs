@@ -301,3 +301,75 @@ pub fn download_and_run_installer(url: &str) -> Result<(), String> {
     std::process::Command::new(&path).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
+
+// ---------- PresentMon and PawnIO ----------
+
+fn github_asset(client: &reqwest::blocking::Client, api: &str, pick: impl Fn(&str) -> bool) -> Result<String, String> {
+    let releases: serde_json::Value = client
+        .get(api)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("Can't reach GitHub: {e}"))?
+        .json()
+        .map_err(|e| e.to_string())?;
+    let list = if releases.is_array() { releases.as_array().cloned().unwrap_or_default() } else { vec![releases] };
+    list.iter()
+        .filter(|r| !r["prerelease"].as_bool().unwrap_or(false))
+        .flat_map(|r| r["assets"].as_array().cloned().unwrap_or_default())
+        .find_map(|a| {
+            let name = a["name"].as_str()?.to_lowercase();
+            pick(&name).then(|| a["browser_download_url"].as_str().map(String::from)).flatten()
+        })
+        .ok_or_else(|| "No matching download found".to_string())
+}
+
+/// Downloads the PresentMon console app (FPS and frame times) from its official releases.
+pub fn fetch_presentmon(dir: &Path) -> Result<String, String> {
+    let client = client()?;
+    let url = github_asset(&client, "https://api.github.com/repos/GameTechDev/PresentMon/releases?per_page=30", |n| {
+        n.starts_with("presentmon-") && n.ends_with("-x64.exe")
+    })?;
+    let bytes = client
+        .get(&url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map_err(|e| format!("Download failed: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let out = dir.join("PresentMon.exe");
+    std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+    Ok(out.to_string_lossy().into_owned())
+}
+
+/// PawnIO is the signed driver LibreHardwareMonitor uses for CPU temperatures.
+pub fn pawnio_installed() -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("sc")
+        .args(["query", "PawnIO"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Installs PawnIO silently from its official releases. Needs administrator rights.
+pub fn install_pawnio() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let client = client()?;
+    let url = github_asset(&client, "https://api.github.com/repos/namazso/PawnIO.Setup/releases/latest", |n| n == "pawnio_setup.exe")?;
+    let bytes = client
+        .get(&url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map_err(|e| format!("Download failed: {e}"))?;
+    let path = std::env::temp_dir().join("PawnIO_setup.exe");
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    let status = std::process::Command::new(&path)
+        .args(["-install", "-silent"])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&path);
+    if status.success() || pawnio_installed() { Ok(()) } else { Err("The PawnIO installer failed".into()) }
+}

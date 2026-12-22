@@ -282,5 +282,6 @@ export function defaultConfig(): Config {
     lhmAutoStart: true,
     crosshairs: [],
     crosshairHoldKey: "",
+    runAsAdmin: true,
   };
 }

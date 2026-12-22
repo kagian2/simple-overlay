@@ -2,6 +2,7 @@
 //! broadcasts a snapshot to all windows.
 
 mod fps;
+pub use fps::locate as locate_presentmon;
 mod lhm;
 pub use lhm::LHM_PORT;
 mod nvidia;

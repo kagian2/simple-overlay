@@ -1,4 +1,5 @@
 mod bench;
+mod elevate;
 mod obs;
 mod recorder;
 mod sensors;
@@ -57,19 +58,41 @@ fn config_path(app: &AppHandle) -> Option<PathBuf> {
 
 // ---------- overlay window ----------
 
-fn place_overlay(app: &AppHandle, index: i64) {
-    let Some(w) = app.get_webview_window("overlay") else { return };
+/// The chosen monitor's current position and size, in physical pixels.
+fn monitor_rect(app: &AppHandle, index: i64) -> Option<(i32, i32, u32, u32)> {
     let mons = app.available_monitors().unwrap_or_default();
-    let mon = usize::try_from(index)
+    let m = usize::try_from(index)
         .ok()
         .and_then(|i| mons.get(i).cloned())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    if let Some(m) = mon {
-        let p = m.position();
-        let s = m.size();
-        let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
-        let _ = w.set_size(PhysicalSize::new(s.width, s.height));
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let (p, s) = (m.position(), m.size());
+    Some((p.x, p.y, s.width, s.height))
+}
+
+fn place_overlay(app: &AppHandle, index: i64) {
+    let Some(w) = app.get_webview_window("overlay") else { return };
+    if let Some((x, y, width, height)) = monitor_rect(app, index) {
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_size(PhysicalSize::new(width, height));
     }
+}
+
+/// Re-fits the overlay when the monitor changes size, for example when a game switches to
+/// full screen at another resolution. Returns true if it moved.
+fn refit_overlay(app: &AppHandle) -> bool {
+    let index = app.state::<AppState>().applied.lock().unwrap().monitor.unwrap_or(-1);
+    let (Some(w), Some((x, y, width, height))) = (app.get_webview_window("overlay"), monitor_rect(app, index)) else {
+        return false;
+    };
+    let pos = w.outer_position().ok();
+    let size = w.outer_size().ok();
+    let fits = pos.map(|p| p.x == x && p.y == y).unwrap_or(false)
+        && size.map(|s| s.width == width && s.height == height).unwrap_or(false);
+    if !fits {
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_size(PhysicalSize::new(width, height));
+    }
+    !fits
 }
 
 fn set_overlay_visible_inner(app: &AppHandle, visible: bool) {
@@ -247,7 +270,18 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
     let data = data_dir(app);
     let shared = shared.clone();
     std::thread::spawn(move || {
-        let Some(exe) = tools::lhm_exe(&data) else { return };
+        // Everything the sensors need, fetched once: PawnIO (CPU temperature driver),
+        // LibreHardwareMonitor, then PresentMon for FPS.
+        if winutil::is_elevated() && !tools::pawnio_installed() {
+            let _ = tools::install_pawnio();
+        }
+        let exe = match tools::lhm_exe(&data) {
+            Some(e) => e,
+            None => match tools::install_lhm(&data) {
+                Ok(e) => e,
+                Err(_) => return,
+            },
+        };
         if tools::lhm_running() {
             // An LHM started before this version has its web server off; restart it if we can.
             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -260,6 +294,32 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
             shared.started_lhm.store(true, Ordering::Relaxed);
         }
     });
+}
+
+// ---------- start with Windows ----------
+
+/// Elevated: a sign-in scheduled task (Windows won't start elevated apps from the Run key).
+/// Otherwise the normal Run key entry.
+#[tauri::command]
+fn autostart_get(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    elevate::logon_task_enabled() || app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn autostart_set(app: AppHandle, on: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if winutil::is_elevated() && elevate::wanted() {
+        elevate::set_logon_task(on)?;
+        let _ = al.disable();
+        Ok(())
+    } else {
+        if !on {
+            let _ = elevate::set_logon_task(false);
+        }
+        if on { al.enable() } else { al.disable() }.map_err(|e| e.to_string())
+    }
 }
 
 // ---------- crosshair hold key ----------
@@ -534,45 +594,9 @@ fn relaunch_admin(app: AppHandle) -> bool {
 #[tauri::command]
 async fn download_presentmon(app: AppHandle) -> Result<String, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("presentmon");
-    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("simple-overlay")
-            .build()
-            .map_err(|e| e.to_string())?;
-        let releases: serde_json::Value = client
-            .get("https://api.github.com/repos/GameTechDev/PresentMon/releases?per_page=30")
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("Can't reach GitHub: {e}"))?
-            .json()
-            .map_err(|e| e.to_string())?;
-        let url = releases
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| !r["prerelease"].as_bool().unwrap_or(false))
-            .flat_map(|r| r["assets"].as_array().cloned().unwrap_or_default())
-            .find_map(|a| {
-                let name = a["name"].as_str()?.to_string();
-                let lower = name.to_lowercase();
-                (lower.starts_with("presentmon-") && lower.ends_with("-x64.exe"))
-                    .then(|| a["browser_download_url"].as_str().map(String::from))
-                    .flatten()
-            })
-            .ok_or("No PresentMon console download found in the latest releases")?;
-        let bytes = client
-            .get(&url)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.bytes())
-            .map_err(|e| format!("Download failed: {e}"))?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let out = dir.join("PresentMon.exe");
-        std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
-        Ok(out.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || tools::fetch_presentmon(&dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ---------- app ----------
@@ -580,6 +604,12 @@ async fn download_presentmon(app: AppHandle) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let minimized = std::env::args().any(|a| a == "--minimized");
+
+    // Sensors need administrator rights (CPU temperatures, FPS in some games). Hand over to
+    // an elevated copy, through the scheduled task when it exists so there's no prompt.
+    if elevate::relaunch_elevated_if_needed(minimized) {
+        return;
+    }
 
     // When this instance runs as administrator, Windows blocks messages from a
     // normal-rights second launch, so double-clicking the exe again did nothing.
@@ -608,6 +638,17 @@ pub fn run() {
             ));
             app.manage(AppState { shared: shared.clone(), applied: Mutex::new(Applied::default()), bench: bench::Bench::default() });
             spawn_hold_watcher(handle.clone(), shared.clone());
+            {
+                let pm_dir = data.join("presentmon");
+                let pm_dirs = shared.pm_dirs.clone();
+                let custom = shared.settings.lock().unwrap().presentmon_path.clone();
+                std::thread::spawn(move || {
+                    elevate::register_launch_task();
+                    if sensors::locate_presentmon(&custom, &pm_dirs).is_none() {
+                        let _ = tools::fetch_presentmon(&pm_dir);
+                    }
+                });
+            }
 
             // Overlay: a transparent, click-through, always-on-top window over one monitor.
             let overlay = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
@@ -634,12 +675,20 @@ pub fn run() {
                 }
             }
 
-            // Some games grab topmost when they take focus; keep re-asserting it.
+            // Follow display mode changes quickly; some games grab topmost when they take
+            // focus, so re-assert it now and then (and right after a resize).
             let h2 = handle.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if let Some(w) = h2.get_webview_window("overlay") {
-                    if w.is_visible().unwrap_or(false) {
+            std::thread::spawn(move || {
+                let mut tick = 0u32;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    tick = tick.wrapping_add(1);
+                    let Some(w) = h2.get_webview_window("overlay") else { continue };
+                    if !w.is_visible().unwrap_or(false) {
+                        continue;
+                    }
+                    let moved = refit_overlay(&h2);
+                    if moved || tick % 4 == 0 {
                         let _ = w.set_always_on_top(true);
                     }
                 }
@@ -720,6 +769,8 @@ pub fn run() {
             check_update,
             install_update,
             obs_status,
+            autostart_get,
+            autostart_set,
             bench_start,
             bench_stop,
             bench_status,

@@ -16,7 +16,7 @@ Download the installer from [Releases](https://github.com/kagian2/simple-overlay
 - **Sensors:** FPS, frametime, 1% and 0.1% lows; GPU load, temperature, clocks, VRAM, power and fan; CPU load, clock and per-core load; RAM; disk and network throughput; battery and clock. With LibreHardwareMonitor running, you also get every sensor it reads: CPU temperature, fans, voltages and more.
 - **Game profiles:** pick a game from the running apps or type its exe, and give it its own layout. Turn on focus mode to show the overlay only while one of those games has focus.
 - **Streaming:** set any widget to show on your screen only, on stream only, or both. Stream-only widgets appear in an OBS or Streamlabs browser source at `http://127.0.0.1:4477/`. You can also hide the overlay from all captures (OBS, Discord, Game Bar, screenshots) while still seeing it yourself.
-- **LibreHardwareMonitor:** one click downloads it, sets it to run minimized in the tray and starts it with the app.
+- **Runs as administrator, sets up its sensors:** the first start asks for admin once and registers a scheduled task, so later starts (and Start with Windows) are elevated without a prompt. It then downloads and starts what the sensors need: the PawnIO driver and LibreHardwareMonitor for CPU temperatures, fans and voltages, and PresentMon for FPS. Turn it off in Settings.
 - **Smoothing** for jumpy numbers, and an update check against GitHub releases.
 - **Hotkeys:** show or hide the overlay, cycle layouts, and start or stop recording. They work from inside games.
 - **Recording:** writes every sample to CSV, plus a summary with average FPS, lows and peak temperatures.
