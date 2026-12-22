@@ -337,6 +337,133 @@ fn maybe_start_lhm(app: &AppHandle, shared: &Arc<Shared>) {
     });
 }
 
+// ---------- stats window ----------
+
+/// Where the stats window was and whether it stays on top, kept between runs.
+#[derive(Serialize, serde::Deserialize, Clone, Copy, Default)]
+struct PopoutPlace {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    maximized: bool,
+    pinned: bool,
+}
+
+static POPOUT: Mutex<Option<PopoutPlace>> = Mutex::new(None);
+
+fn popout_file(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("popout.json")
+}
+
+fn popout_saved(app: &AppHandle) -> Option<PopoutPlace> {
+    if let Some(p) = *POPOUT.lock().unwrap() {
+        return Some(p);
+    }
+    let p = std::fs::read_to_string(popout_file(app)).ok().and_then(|s| serde_json::from_str::<PopoutPlace>(&s).ok());
+    *POPOUT.lock().unwrap() = p;
+    p
+}
+
+fn popout_save(app: &AppHandle) {
+    if let Some(p) = *POPOUT.lock().unwrap() {
+        let _ = std::fs::create_dir_all(data_dir(app));
+        let _ = std::fs::write(popout_file(app), serde_json::to_string(&p).unwrap_or_default());
+    }
+}
+
+fn popout_track(w: &tauri::WebviewWindow) {
+    let maximized = w.is_maximized().unwrap_or(false);
+    let mut g = POPOUT.lock().unwrap();
+    let mut p = g.unwrap_or_default();
+    p.maximized = maximized;
+    if !maximized && !w.is_minimized().unwrap_or(false) {
+        if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+            p.x = pos.x;
+            p.y = pos.y;
+            p.w = size.width;
+            p.h = size.height;
+        }
+    }
+    *g = Some(p);
+}
+
+/// Opens the stats window where it was last, or brings it forward.
+fn open_popout_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("popout") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let saved = popout_saved(app);
+    let mut b = WebviewWindowBuilder::new(app, "popout", WebviewUrl::App("popout.html".into()))
+        .title("simple overlay stats")
+        .inner_size(1100.0, 760.0)
+        .min_inner_size(360.0, 280.0)
+        .resizable(true)
+        .visible(false);
+    if let Some(i) = app.default_window_icon().cloned() {
+        b = b.icon(i).map_err(|e| e.to_string())?;
+    }
+    let w = b.build().map_err(|e| e.to_string())?;
+    match saved {
+        // Only restore if that spot is still on a connected monitor.
+        Some(p) if p.w > 0 && on_some_monitor(app, p.x + 40, p.y + 20) => {
+            let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
+            let _ = w.set_size(PhysicalSize::new(p.w, p.h));
+            if p.maximized {
+                let _ = w.maximize();
+            }
+        }
+        _ => {
+            let _ = w.center();
+        }
+    }
+    if saved.map(|p| p.pinned).unwrap_or(false) {
+        let _ = w.set_always_on_top(true);
+    }
+    let _ = w.show();
+    let a = app.clone();
+    let w2 = w.clone();
+    w.on_window_event(move |e| match e {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => popout_track(&w2),
+        WindowEvent::Destroyed => popout_save(&a),
+        _ => {}
+    });
+    Ok(())
+}
+
+fn on_some_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
+    app.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
+    })
+}
+
+#[tauri::command]
+fn open_popout(app: AppHandle) -> Result<(), String> {
+    open_popout_inner(&app)
+}
+
+#[tauri::command]
+fn popout_pinned(app: AppHandle) -> bool {
+    popout_saved(&app).map(|p| p.pinned).unwrap_or(false)
+}
+
+#[tauri::command]
+fn popout_pin(app: AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("popout") {
+        let _ = w.set_always_on_top(on);
+    }
+    let mut g = POPOUT.lock().unwrap();
+    let mut p = g.unwrap_or_default();
+    p.pinned = on;
+    *g = Some(p);
+    drop(g);
+    popout_save(&app);
+}
+
 // ---------- start with Windows ----------
 
 /// Elevated: a sign-in scheduled task (Windows won't start elevated apps from the Run key).
@@ -709,6 +836,12 @@ pub fn run() {
             match load_config(handle.clone()) {
                 Some(json) => {
                     apply_config(&handle, &state, &json);
+                    let popout_on_start = serde_json::from_str::<serde_json::Value>(&json)
+                        .map(|v| v["popoutOnStart"].as_bool().unwrap_or(false))
+                        .unwrap_or(false);
+                    if popout_on_start {
+                        let _ = open_popout_inner(&handle);
+                    }
                 }
                 None => {
                     place_overlay(&handle, -1);
@@ -737,11 +870,12 @@ pub fn run() {
 
             // Tray.
             let open = MenuItem::with_id(app, "open", "Open simple overlay", true, None::<&str>)?;
+            let stats = MenuItem::with_id(app, "stats", "Open stats window", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Show or hide overlay", true, None::<&str>)?;
             let rec = MenuItem::with_id(app, "record", "Start or stop recording", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open, &toggle, &rec, &sep, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &stats, &toggle, &rec, &sep, &quit])?;
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().cloned().expect("icon"))
                 .tooltip("simple overlay")
@@ -749,6 +883,9 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => show_main(app),
+                    "stats" => {
+                        let _ = open_popout_inner(app);
+                    }
                     "toggle" => toggle_overlay(app),
                     "record" => toggle_recording(app),
                     "quit" => app.exit(0),
@@ -819,6 +956,9 @@ pub fn run() {
             bench_status,
             bench_open_gpu,
             bench_close_gpu,
+            open_popout,
+            popout_pin,
+            popout_pinned,
             bench_fps,
         ])
         .build(tauri::generate_context!())
@@ -828,6 +968,7 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 stop_recording_inner(app, &state.shared);
                 state.bench.stop();
+                popout_save(app);
                 // Close LHM if we started it (only possible when we run elevated too).
                 if state.shared.started_lhm.load(Ordering::Relaxed) {
                     tools::kill_lhm();

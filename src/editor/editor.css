@@ -807,3 +807,5 @@ kbd {
 .bench-table td { padding: 4px 8px; border-bottom: 1px solid var(--line-2); }
 .bench-table td.num, .bench-table th:not(:first-child) { text-align: right; }
 .bench-table small { color: var(--ink-2); }
+
+.nav-foot { margin-top: auto; }

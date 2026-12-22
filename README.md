@@ -10,6 +10,7 @@ Download the installer from [Releases](https://github.com/kagian2/simple-overlay
 
 - **Widget styles:** pill, compact bar, Afterburner-style classic rows, ring gauges, live graphs, minimal outlined numbers, crosshair and custom text. Mix any number of them in one layout.
 - **Crosshair:** cross, T, X, dot, circle, square, diamond, triangle, chevron, outer lines, your own image, or draw one pixel by pixel. Drawn in real screen pixels so thin lines stay sharp at any display scaling. Import and export CS2 and Valorant crosshair codes, save crosshairs and cycle them with a hotkey, give each game its own, and make it hide, shrink or change color while you hold a key such as right mouse.
+- **Stats window:** every sensor in one resizable window, grouped by GPU, CPU, memory, disk and network, with live graphs, a large FPS and frametime section and per-core load bars. Drag it to another monitor; it reopens where you left it and can stay on top. Open it from the sidebar or tray, or on start.
 - **Benchmark:** a 3D GPU stress test with four load levels, a CPU stress test that checks its own math for errors, both at once, and system and video memory tests. Scored one-minute runs or long stress runs, followed by a pass or fail report with peak temperatures, throttling and clock drops.
 - **Text widget:** your own text with live values, like `Playing at {fps} FPS`.
 - **Presets** for each style. Every preset can be fully edited: sensors, colors, fonts, size, background, radius, spacing, outline, anchor and opacity.

@@ -283,5 +283,6 @@ export function defaultConfig(): Config {
     crosshairs: [],
     crosshairHoldKey: "",
     runAsAdmin: true,
+    popoutOnStart: false,
   };
 }

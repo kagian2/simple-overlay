@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "./ui";
-import { Activity, CircleDot, Gamepad2, Gauge, Keyboard, LayoutDashboard, Settings } from "lucide-react";
+import { Activity, CircleDot, Gamepad2, Gauge, Keyboard, LayoutDashboard, PanelsTopLeft, Settings } from "lucide-react";
 import { startCatalog } from "../shared/catalog";
 import { setDemo as setLiveDemo, startLive } from "../shared/live";
 import { api, inTauri } from "../shared/bridge";
@@ -74,6 +74,12 @@ export function App() {
             {name}
           </button>
         ))}
+        {inTauri && (
+          <button type="button" className="nav-item nav-foot" onClick={() => api.openPopout().catch((e) => useEditor.getState().notify(String(e)))}>
+            <PanelsTopLeft size={17} strokeWidth={1.75} />
+            Stats window
+          </button>
+        )}
       </nav>
       <main className="main">
         {update && (

@@ -170,6 +170,8 @@ export interface Config {
   crosshairHoldKey: string;
   /** Relaunch elevated (through a scheduled task, so no prompt after the first time). */
   runAsAdmin: boolean;
+  /** Open the stats window when the app starts. */
+  popoutOnStart: boolean;
 }
 
 export interface SensorDef {

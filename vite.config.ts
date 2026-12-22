@@ -14,6 +14,7 @@ export default defineConfig({
         overlay: resolve(__dirname, "overlay.html"),
         obs: resolve(__dirname, "obs.html"),
         bench: resolve(__dirname, "bench.html"),
+        popout: resolve(__dirname, "popout.html"),
       },
     },
   },

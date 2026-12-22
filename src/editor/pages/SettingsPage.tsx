@@ -85,6 +85,12 @@ export function SettingsPage() {
         <Row title="Start with Windows" hint="Opens quietly in the tray with the overlay running.">
           <Toggle checked={autostart} onChange={toggleAutostart} label="Start with Windows" />
         </Row>
+        <Row title="Open stats window on start" hint="Every sensor in one window you can keep on another monitor. Also in the tray menu.">
+          <div className="row gap-s">
+            {inTauri && <Button small onClick={() => api.openPopout().catch((e) => notify(String(e)))}>Open now</Button>}
+            <Toggle checked={config.popoutOnStart} onChange={(v) => update((c) => void (c.popoutOnStart = v), { history: false })} label="Open stats window on start" />
+          </div>
+        </Row>
         <Row title="Check for updates" hint="Looks for a new release on GitHub when the app starts.">
           <div className="row gap-s">
             <Button small onClick={checkNow} disabled={checking}>{checking ? "Checking" : "Check now"}</Button>
