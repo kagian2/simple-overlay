@@ -58,59 +58,100 @@ fn config_path(app: &AppHandle) -> Option<PathBuf> {
 
 // ---------- overlay window ----------
 
-/// The chosen monitor's current position and size, in physical pixels.
-fn monitor_rect(app: &AppHandle, index: i64) -> Option<(i32, i32, u32, u32)> {
+/// The overlay window covers only the area its widgets use, not the whole monitor: a
+/// full-screen transparent layer costs the GPU on every game frame. The page reports that
+/// area (in CSS pixels from the monitor's top-left); empty means nothing to draw.
+#[derive(Clone, Copy, Default)]
+struct Region {
+    known: bool,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+static REGION: Mutex<Region> = Mutex::new(Region { known: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+static WANT_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCREEN: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+
+/// The monitor size in CSS pixels, as the overlay page lays out widgets.
+fn monitor_logical(app: &AppHandle, index: i64) -> Option<(f64, f64, i32, i32, f64)> {
     let mons = app.available_monitors().unwrap_or_default();
     let m = usize::try_from(index)
         .ok()
         .and_then(|i| mons.get(i).cloned())
         .or_else(|| app.primary_monitor().ok().flatten())?;
+    let sf = m.scale_factor();
     let (p, s) = (m.position(), m.size());
-    Some((p.x, p.y, s.width, s.height))
+    Some((s.width as f64 / sf, s.height as f64 / sf, p.x, p.y, sf))
 }
 
-fn place_overlay(app: &AppHandle, index: i64) {
-    let Some(w) = app.get_webview_window("overlay") else { return };
-    if let Some((x, y, width, height)) = monitor_rect(app, index) {
-        let _ = w.set_position(PhysicalPosition::new(x, y));
-        let _ = w.set_size(PhysicalSize::new(width, height));
-    }
+fn place_overlay(app: &AppHandle, _index: i64) {
+    refit_overlay(app);
 }
 
-/// Re-fits the overlay when the monitor changes size, for example when a game switches to
-/// full screen at another resolution. Returns true if it moved.
+/// Moves and sizes the overlay onto its widgets, shows or hides it, and tells the page when
+/// the monitor changed size (a game switching resolution). Returns true if anything moved.
 fn refit_overlay(app: &AppHandle) -> bool {
     let index = app.state::<AppState>().applied.lock().unwrap().monitor.unwrap_or(-1);
-    let (Some(w), Some((x, y, width, height))) = (app.get_webview_window("overlay"), monitor_rect(app, index)) else {
+    let (Some(w), Some((lw, lh, mx, my, sf))) = (app.get_webview_window("overlay"), monitor_logical(app, index)) else {
         return false;
     };
-    let pos = w.outer_position().ok();
-    let size = w.outer_size().ok();
-    let fits = pos.map(|p| p.x == x && p.y == y).unwrap_or(false)
-        && size.map(|s| s.width == width && s.height == height).unwrap_or(false);
-    if !fits {
-        let _ = w.set_position(PhysicalPosition::new(x, y));
-        let _ = w.set_size(PhysicalSize::new(width, height));
+    {
+        let mut screen = SCREEN.lock().unwrap();
+        if (screen.0 - lw).abs() > 0.5 || (screen.1 - lh).abs() > 0.5 {
+            *screen = (lw, lh);
+            let _ = app.emit_to("overlay", "overlay-screen", (lw, lh));
+        }
     }
-    !fits
+    let r = *REGION.lock().unwrap();
+    let (rx, ry, rw, rh) = if r.known { (r.x, r.y, r.w, r.h) } else { (0.0, 0.0, lw, lh) };
+    let empty = rw < 1.0 || rh < 1.0;
+    let visible = w.is_visible().unwrap_or(false);
+    if empty || !WANT_VISIBLE.load(Ordering::Relaxed) {
+        if visible {
+            let _ = w.hide();
+        }
+        return false;
+    }
+    let x = mx + (rx * sf).floor() as i32;
+    let y = my + (ry * sf).floor() as i32;
+    let width = ((rw * sf).ceil() as u32).max(1);
+    let height = ((rh * sf).ceil() as u32).max(1);
+    let fits = w.outer_position().ok().map(|p| p.x == x && p.y == y).unwrap_or(false)
+        && w.outer_size().ok().map(|s| s.width == width && s.height == height).unwrap_or(false);
+    if !fits {
+        let _ = w.set_size(PhysicalSize::new(width, height));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    if !visible {
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_ignore_cursor_events(true);
+    }
+    !fits || !visible
 }
 
 fn set_overlay_visible_inner(app: &AppHandle, visible: bool) {
-    if let Some(w) = app.get_webview_window("overlay") {
-        if visible {
-            let _ = w.show();
-            let _ = w.set_always_on_top(true);
-            let _ = w.set_ignore_cursor_events(true);
-        } else {
-            let _ = w.hide();
-        }
-    }
+    WANT_VISIBLE.store(visible, Ordering::Relaxed);
+    refit_overlay(app);
 }
 
-fn overlay_visible(app: &AppHandle) -> bool {
-    app.get_webview_window("overlay").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+fn overlay_visible(_app: &AppHandle) -> bool {
+    WANT_VISIBLE.load(Ordering::Relaxed)
 }
 
+#[tauri::command]
+fn overlay_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
+    *REGION.lock().unwrap() = Region { known: true, x, y, w, h };
+    refit_overlay(&app);
+}
+
+#[tauri::command]
+fn overlay_screen(app: AppHandle) -> (f64, f64) {
+    let index = app.state::<AppState>().applied.lock().unwrap().monitor.unwrap_or(-1);
+    monitor_logical(&app, index).map(|m| (m.0, m.1)).unwrap_or((1920.0, 1080.0))
+}
 fn toggle_overlay(app: &AppHandle) {
     let v = !overlay_visible(app);
     set_overlay_visible_inner(app, v);
@@ -684,10 +725,10 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     tick = tick.wrapping_add(1);
                     let Some(w) = h2.get_webview_window("overlay") else { continue };
+                    let moved = refit_overlay(&h2);
                     if !w.is_visible().unwrap_or(false) {
                         continue;
                     }
-                    let moved = refit_overlay(&h2);
                     if moved || tick % 4 == 0 {
                         let _ = w.set_always_on_top(true);
                     }
@@ -753,6 +794,8 @@ pub fn run() {
             get_status,
             list_monitors,
             set_overlay_visible,
+            overlay_region,
+            overlay_screen,
             start_recording,
             stop_recording,
             list_recordings,
