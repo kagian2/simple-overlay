@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "simple overlay",
         "url": "index.html",
         "width": 1320,

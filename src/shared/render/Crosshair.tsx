@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { listen } from "../bridge";
 import type { Crosshair } from "../types";
 
@@ -25,6 +25,39 @@ function useHeld() {
   );
 }
 
+// ---- effects: one shared 12 Hz clock, only running while an effect is on screen ----
+// A CSS animation would repaint the overlay at the monitor's refresh rate over the game.
+
+let fxTime = 0;
+let fxTimer = 0;
+const fxSubs = new Set<() => void>();
+
+function subscribeFx(f: () => void) {
+  fxSubs.add(f);
+  if (!fxTimer) {
+    fxTimer = window.setInterval(() => {
+      fxTime = performance.now();
+      fxSubs.forEach((s) => s());
+    }, 83);
+  }
+  return () => {
+    fxSubs.delete(f);
+    if (!fxSubs.size && fxTimer) {
+      clearInterval(fxTimer);
+      fxTimer = 0;
+    }
+  };
+}
+
+const noFx = () => () => {};
+
+function useFx(effect: Crosshair["effect"], opacity: number): CSSProperties {
+  const t = useSyncExternalStore(effect && effect !== "none" ? subscribeFx : noFx, () => fxTime);
+  if (effect === "pulse") return { opacity: opacity * (1 - 0.65 * (0.5 - 0.5 * Math.cos((2 * Math.PI * t) / 1600))) };
+  if (effect === "cycle") return { opacity, filter: `hue-rotate(${Math.round(((t / 4000) * 360) % 360)}deg)` };
+  return { opacity };
+}
+
 type Mode = "outline" | "fill";
 
 /**
@@ -33,6 +66,7 @@ type Mode = "outline" | "fill";
  */
 export function CrosshairMark({ c: base, physical = true, live = true }: { c: Crosshair; physical?: boolean; live?: boolean }) {
   const isHeld = useHeld() && live;
+  const fx = useFx(base.effect, base.opacity ?? 1);
   const dpr = physical ? window.devicePixelRatio || 1 : 1;
 
   let c = base;
@@ -41,14 +75,12 @@ export function CrosshairMark({ c: base, physical = true, live = true }: { c: Cr
     if (c.holdAction === "color") c = { ...c, color: c.holdColor };
     if (c.holdAction === "shrink") c = { ...c, size: Math.max(1, Math.round(c.size / 2)), gap: Math.round(c.gap / 2), outer: false };
   }
-  const fx = c.effect === "pulse" ? "so-xh-pulse" : c.effect === "cycle" ? "so-xh-cycle" : undefined;
-  const opacity = c.opacity ?? 1;
 
   if (c.shape === "image" && c.image) {
     const px = c.imageSize / dpr;
     return (
-      <img src={c.image} width={px} height={px} alt="" draggable={false} className={fx}
-        style={{ display: "block", imageRendering: "pixelated", opacity }} />
+      <img src={c.image} width={px} height={px} alt="" draggable={false}
+        style={{ display: "block", imageRendering: "pixelated", ...fx }} />
     );
   }
   if (c.shape === "pixel" && c.pixel) return <PixelMark c={c} dpr={dpr} fx={fx} />;
@@ -129,7 +161,7 @@ export function CrosshairMark({ c: base, physical = true, live = true }: { c: Cr
     <svg
       width={size / dpr} height={size / dpr} viewBox={`0 0 ${size} ${size}`}
       shapeRendering={crisp ? "crispEdges" : "geometricPrecision"}
-      className={fx} style={{ display: "block", opacity }} aria-hidden
+      style={{ display: "block", ...fx }} aria-hidden
     >
       {ow > 0 && parts.map((p, i) => <g key={`o${i}`}>{p("outline")}</g>)}
       {parts.map((p, i) => <g key={`f${i}`}>{p("fill")}</g>)}
@@ -137,7 +169,7 @@ export function CrosshairMark({ c: base, physical = true, live = true }: { c: Cr
   );
 }
 
-function PixelMark({ c, dpr, fx }: { c: Crosshair; dpr: number; fx?: string }) {
+function PixelMark({ c, dpr, fx }: { c: Crosshair; dpr: number; fx: CSSProperties }) {
   const art = c.pixel!;
   const s = Math.max(1, Math.round(c.pixelScale));
   const n = art.size;
@@ -152,7 +184,7 @@ function PixelMark({ c, dpr, fx }: { c: Crosshair; dpr: number; fx?: string }) {
   }
   return (
     <svg width={(n * s) / dpr} height={(n * s) / dpr} viewBox={`0 0 ${n} ${n}`} shapeRendering="crispEdges"
-      className={fx} style={{ display: "block", opacity: c.opacity ?? 1 }} aria-hidden>
+      style={{ display: "block", ...fx }} aria-hidden>
       {cells}
     </svg>
   );

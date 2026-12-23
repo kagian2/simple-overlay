@@ -92,7 +92,3 @@
 }
 
 /* crosshair effects */
-@keyframes so-xh-pulse { 50% { opacity: 0.35; } }
-@keyframes so-xh-cycle { to { filter: hue-rotate(360deg); } }
-.so-xh-pulse { animation: so-xh-pulse 1.6s ease-in-out infinite; }
-.so-xh-cycle { animation: so-xh-cycle 4s linear infinite; }

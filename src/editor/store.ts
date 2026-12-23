@@ -67,36 +67,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     scheduleSave(config);
     if (inTauri && config.autoUpdate) api.checkUpdate().then((u) => u && set({ update_: u })).catch(() => {});
 
-    listen<boolean>("overlay-visible", (v) => get().update((c) => void (c.overlayVisible = v), { history: false }));
-    listen<string>("hotkey", (action) => {
-      if (action === "toggle-crosshair") {
-        get().update((c) => {
-          const all = c.layouts.flatMap((l) => l.widgets).filter((w) => w.kind === "crosshair");
-          const show = all.every((w) => w.hidden);
-          all.forEach((w) => (w.hidden = !show));
-        }, { history: false });
-        return;
+    // Hotkeys change the config in the backend so they work with this window closed.
+    listen<string>("config-external", (json) => {
+      try {
+        clearTimeout(saveTimer);
+        set({ config: normalizeConfig(JSON.parse(json)) });
+      } catch {
+        /* keep what we have */
       }
-      if (action === "next-crosshair") {
-        const lib = get().config.crosshairs;
-        if (!lib.length) return;
-        get().update((c) => {
-          const all = c.layouts.flatMap((l) => l.widgets).filter((w) => w.kind === "crosshair");
-          const cur = JSON.stringify(all[0]?.crosshair ?? null);
-          const i = lib.findIndex((s) => JSON.stringify(s.c) === cur);
-          const next = lib[(i + 1) % lib.length];
-          all.forEach((w) => { w.crosshair = structuredClone(next.c); w.hidden = false; });
-        }, { history: false });
-        return;
-      }
-      if (action !== "next-layout") return;
-      get().update((c) => {
-        const i = c.layouts.findIndex((l) => l.id === c.activeLayoutId);
-        c.activeLayoutId = c.layouts[(i + 1) % c.layouts.length].id;
-      }, { history: false });
     });
   },
-
   update: (fn, opts) => {
     const prev = get().config;
     const next = structuredClone(prev);

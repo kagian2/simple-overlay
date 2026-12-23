@@ -127,10 +127,20 @@ fn run(app: AppHandle, shared: Arc<Shared>) {
         st.nvidia = nv.as_ref().map(|n| n.name.clone());
     }
 
+    // Finding PresentMon means listing folders; do it every few seconds, not every sample.
+    let mut pm_path: Option<std::path::PathBuf> = None;
+    let mut pm_key = String::new();
+    let mut pm_checked: Option<Instant> = None;
+
     loop {
         let t0 = Instant::now();
         let settings = shared.settings.lock().unwrap().clone();
-        fps.set_exe(fps::locate(&settings.presentmon_path, &shared.pm_dirs));
+        if pm_key != settings.presentmon_path || pm_checked.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true) {
+            pm_path = fps::locate(&settings.presentmon_path, &shared.pm_dirs);
+            pm_key = settings.presentmon_path.clone();
+            pm_checked = Some(Instant::now());
+        }
+        fps.set_exe(pm_path.clone());
 
         // Order matters: the first provider to report an id wins.
         let mut raw: Vec<(String, f64)> = Vec::with_capacity(128);
@@ -187,8 +197,7 @@ fn run(app: AppHandle, shared: Arc<Shared>) {
         {
             let mut st = shared.status.lock().unwrap();
             st.presentmon = fps.status.clone();
-            st.presentmon_path = fps::locate(&settings.presentmon_path, &shared.pm_dirs)
-                .map(|p| p.to_string_lossy().into_owned());
+            st.presentmon_path = pm_path.as_ref().map(|p| p.to_string_lossy().into_owned());
             st.lhm = lhm.connected();
             st.battery = battery.is_some();
             st.recording = shared.is_recording();
@@ -196,10 +205,13 @@ fn run(app: AppHandle, shared: Arc<Shared>) {
 
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let snap = Snapshot { t, v, ft, fg: fg_exe };
+        // Serialize once: the same text goes to the windows and to the OBS source.
         if let Ok(j) = serde_json::to_string(&snap) {
+            if let Ok(raw) = serde_json::value::RawValue::from_string(j.clone()) {
+                let _ = app.emit("snapshot", raw);
+            }
             *shared.snapshot_json.lock().unwrap() = j;
         }
-        let _ = app.emit("snapshot", snap);
 
         let interval = Duration::from_millis(settings.sample_ms.clamp(100, 5000));
         let spent = t0.elapsed();

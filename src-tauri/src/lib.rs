@@ -132,6 +132,26 @@ fn refit_overlay(app: &AppHandle) -> bool {
     !fits || !visible
 }
 
+/// WebView2 keeps drawing in a hidden or minimized window (a crosshair effect animating
+/// in the hidden overlay cost a third of a CPU core). Tell each webview whether anyone can
+/// see it, so it stops painting, animating and running timers at full rate when not.
+fn sync_rendering(app: &AppHandle) {
+    static LAST: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    for (label, w) in app.webview_windows() {
+        let shown = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+        let mut last = LAST.lock().unwrap();
+        match last.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, s)) if *s == shown => continue,
+            Some((_, s)) => *s = shown,
+            None => last.push((label.clone(), shown)),
+        }
+        drop(last);
+        let _ = w.with_webview(move |pw| unsafe {
+            let _ = pw.controller().SetIsVisible(shown);
+        });
+    }
+}
+
 fn set_overlay_visible_inner(app: &AppHandle, visible: bool) {
     WANT_VISIBLE.store(visible, Ordering::Relaxed);
     refit_overlay(app);
@@ -156,14 +176,110 @@ fn toggle_overlay(app: &AppHandle) {
     let v = !overlay_visible(app);
     set_overlay_visible_inner(app, v);
     let _ = app.emit("overlay-visible", v);
+    mutate_config(app, |c| c["overlayVisible"] = serde_json::Value::Bool(v));
 }
 
+/// Changes the saved config from the backend (hotkeys), so they work with the editor
+/// closed. Open windows get the new config.
+fn mutate_config(app: &AppHandle, f: impl FnOnce(&mut serde_json::Value)) {
+    let Some(path) = config_path(app) else { return };
+    let Some(mut v) = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
+        return;
+    };
+    f(&mut v);
+    let json = v.to_string();
+    if std::fs::write(&path, &json).is_err() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    apply_config(app, &state, &json);
+    let _ = app.emit("config", &json);
+    let _ = app.emit_to("main", "config-external", &json);
+}
+
+fn crosshair_widgets(c: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    let mut out = Vec::new();
+    if let Some(layouts) = c["layouts"].as_array_mut() {
+        for l in layouts {
+            if let Some(ws) = l["widgets"].as_array_mut() {
+                out.extend(ws.iter_mut().filter(|w| w["kind"] == "crosshair"));
+            }
+        }
+    }
+    out
+}
+
+fn run_hotkey(app: &AppHandle, action: &str) {
+    match action {
+        "toggle-crosshair" => mutate_config(app, |c| {
+            let mut all = crosshair_widgets(c);
+            let show = all.iter().all(|w| w["hidden"].as_bool().unwrap_or(false));
+            for w in all.iter_mut() {
+                w["hidden"] = serde_json::Value::Bool(!show);
+            }
+        }),
+        "next-crosshair" => mutate_config(app, |c| {
+            let lib: Vec<serde_json::Value> = c["crosshairs"].as_array().cloned().unwrap_or_default();
+            if lib.is_empty() {
+                return;
+            }
+            let mut all = crosshair_widgets(c);
+            let cur = all.first().map(|w| w["crosshair"].clone()).unwrap_or_default();
+            let next = lib.iter().position(|s| s["c"] == cur).map(|i| (i + 1) % lib.len()).unwrap_or(0);
+            for w in all.iter_mut() {
+                w["crosshair"] = lib[next]["c"].clone();
+                w["hidden"] = serde_json::Value::Bool(false);
+            }
+        }),
+        "next-layout" => mutate_config(app, |c| {
+            let ids: Vec<String> = c["layouts"]
+                .as_array()
+                .map(|ls| ls.iter().filter_map(|l| l["id"].as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return;
+            }
+            let cur = c["activeLayoutId"].as_str().unwrap_or("");
+            let i = ids.iter().position(|id| id == cur).map(|i| (i + 1) % ids.len()).unwrap_or(0);
+            c["activeLayoutId"] = serde_json::Value::String(ids[i].clone());
+        }),
+        _ => {}
+    }
+}
+
+/// The editor only exists while it's open: closing it to the tray destroys its webview
+/// (about 150 MB), and opening it again builds a new one.
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        return;
     }
+    let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else { return };
+    let Ok(w) = WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) else { return };
+    let close_to_tray = app.state::<AppState>().shared.clone();
+    let w2 = w.clone();
+    w.on_window_event(move |e| {
+        if let WindowEvent::CloseRequested { api, .. } = e {
+            if close_to_tray.close_to_tray.load(Ordering::Relaxed) {
+                api.prevent_close();
+                let _ = w2.hide();
+                // Give a pending settings save a moment, then free the webview.
+                let w3 = w2.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if !w3.is_visible().unwrap_or(true) {
+                        let _ = w3.destroy();
+                    }
+                });
+            } else {
+                w2.app_handle().exit(0);
+            }
+        }
+    });
+    let _ = w.show();
+    let _ = w.set_focus();
 }
 
 // ---------- recording ----------
@@ -211,9 +327,7 @@ fn register_hotkeys(app: &AppHandle, keys: &[(String, &'static str)]) -> Vec<Str
                 match action {
                     "toggle-overlay" => toggle_overlay(app),
                     "toggle-recording" => toggle_recording(app),
-                    other => {
-                        let _ = app.emit("hotkey", other);
-                    }
+                    other => run_hotkey(app, other),
                 }
             }
         });
@@ -442,7 +556,7 @@ fn on_some_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
 }
 
 #[tauri::command]
-fn open_popout(app: AppHandle) -> Result<(), String> {
+async fn open_popout(app: AppHandle) -> Result<(), String> {
     open_popout_inner(&app)
 }
 
@@ -675,6 +789,7 @@ fn save_config(app: AppHandle, state: State<AppState>, json: String) -> Result<V
     std::fs::write(&path, &json).map_err(|e| e.to_string())?;
     let errors = apply_config(&app, &state, &json);
     let _ = app.emit_to("overlay", "config", &json);
+    let _ = app.emit_to("popout", "config", &json);
     Ok(errors)
 }
 
@@ -857,6 +972,7 @@ pub fn run() {
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     tick = tick.wrapping_add(1);
+                    sync_rendering(&h2);
                     let Some(w) = h2.get_webview_window("overlay") else { continue };
                     let moved = refit_overlay(&h2);
                     if !w.is_visible().unwrap_or(false) {
@@ -903,22 +1019,8 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            if let Some(main) = app.get_webview_window("main") {
-                if !minimized {
-                    let _ = main.show();
-                }
-                let s2 = shared.clone();
-                let main2 = main.clone();
-                main.on_window_event(move |e| {
-                    if let WindowEvent::CloseRequested { api, .. } = e {
-                        if s2.close_to_tray.load(Ordering::Relaxed) {
-                            api.prevent_close();
-                            let _ = main2.hide();
-                        } else {
-                            main2.app_handle().exit(0);
-                        }
-                    }
-                });
+            if !minimized {
+                show_main(&handle);
             }
 
             sensors::spawn(handle, shared);
